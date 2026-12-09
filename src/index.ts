@@ -85,6 +85,9 @@ export default {
     const mint = (body: string, signature: string) => box.fetch(switchPort(new Request("http://container/api/moves/hq-session", {
       method: "POST", body, headers: { "content-type": "application/json", accept: "application/json", "x-hq-signature": signature },
     }), 8080));
+    // The container's boot log (container/start.sh), for whoever holds HQ_SESSION_SECRET.
+    if (url.pathname === "/_boot.log")
+      return req.headers.get("x-boot-log") === env.HQ_SESSION_SECRET ? box.fetch(switchPort(req, 8080)) : new Response("Not found", { status: 404 });
     const g = await gate(req, env, url, mint);
     if ("res" in g) return g.res;
     let res = framed(await box.fetch(switchPort(req, 8080)), env, g.team);

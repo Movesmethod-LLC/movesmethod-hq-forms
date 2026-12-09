@@ -33,6 +33,7 @@ This repo is public: OpnForm is AGPL-3.0, so our changes are published here. No 
 | 0001-moves-unlock | Every AGPL feature on our instance (branding, custom code, roles, custom SMTP, external storage) and no seat cap. SSO stays license-gated: its code (`api/app/Enterprise`) is under OpnForm's EE license, and we sign in through HQ. |
 | 0002-hq-session | `POST /api/moves/hq-session`: the Worker's signed request makes or finds the user, puts them in the one shared "Moves Method" workspace (HQ admins as its admins) and returns OpnForm's JWT. Tests: `api/tests/Feature/Moves/HqSessionTest.php`. |
 | 0003-branding | The name "Moves Forms" and our icon (favicon, logo). |
+| 0004-voice-and-video-recording | Two new question types, **Voice recording** and **Video recording**: the respondent records in the browser (or uploads a file), with a max length and size per question; the file uploads like a file answer and plays inline in submissions. Server checks the type (audio/video), one file, the size. Tests: `api/tests/Feature/Forms/MediaRecordingSubmissionTest.php`, `client/test/nuxt/recording-input.spec.ts`. |
 
 To change OpnForm: clone it at the pinned commit (see `Dockerfile`), `git apply patches/*.patch`, commit your change,
 `git format-patch -1 --binary` it into `patches/` with the next number, and add it here.

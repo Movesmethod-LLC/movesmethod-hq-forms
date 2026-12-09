@@ -1,0 +1,2576 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brahim HAMICHAN <98790932+brahimhamichan@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 00:13:26 +0000
+Subject: [PATCH] Add voice and video recording blocks (Moves mm-recording)
+
+Two new input blocks, audio_recording ("Voice recording") and
+video_recording ("Video recording"), so applicants can record a voice
+note or a video right on the form, or upload a file instead.
+
+- RecordingInput.vue: MediaRecorder (webm/opus, Safari mp4), live timer,
+  auto-stop at max_duration_seconds (180 s audio, 120 s video), live
+  camera preview, playback, record again, upload fallback, clear errors.
+  Holds form submit while recording or uploading. Uploads the Blob
+  through the same storeFile path as FileInput (local or S3).
+- API: answers validated and stored like files (one file, audio/video
+  extensions and detected mime type, size limit), signed URLs, exports,
+  emails, integrations, logic conditions, MCP catalog.
+- Submissions table: inline audio/video player; read-only view plays it.
+- Tests: Pest feature test, recorder component spec, i18n in all locales.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ api/app/Http/Requests/AnswerFormRequest.php   |  13 +
+ .../Http/Resources/FormSubmissionResource.php |   5 +-
+ api/app/Jobs/Form/StoreFormSubmissionJob.php  |   5 +-
+ .../TypePropertyValidator.php                 |  10 +
+ api/app/Rules/StorageFile.php                 |  32 +-
+ .../Service/Forms/AgentFormFieldCatalog.php   |   4 +
+ .../Forms/FormLogicConditionChecker.php       |   2 +
+ .../Service/Forms/FormSubmissionFormatter.php |   4 +-
+ api/app/Service/Forms/FormSummaryService.php  |   3 +-
+ .../Service/Forms/MediaRecordingFields.php    |  33 ++
+ .../Forms/SubmissionFilePathService.php       |   3 +-
+ api/resources/data/forms/blocks_types.json    |  28 ++
+ api/resources/data/open_filters.json          |  44 ++
+ .../Forms/MediaRecordingSubmissionTest.php    | 105 +++++
+ .../components/forms/heavy/RecordingInput.vue | 416 ++++++++++++++++++
+ .../components/open/forms/BlockRenderer.vue   |  13 +-
+ .../FormSubmissionSettings.vue                |   3 +-
+ .../components/summary/TextListSummary.vue    |   3 +-
+ .../forms/fields/components/FieldOptions.vue  |  41 +-
+ client/components/open/tables/OpenTable.vue   |   3 +
+ .../open/tables/components/OpenRecording.vue  |  38 ++
+ .../components/useComponentRegistry.js        |   1 +
+ client/data/blocks_types.json                 |  28 ++
+ client/data/open_filters.json                 |  44 ++
+ client/i18n/lang/ar.json                      |  19 +
+ client/i18n/lang/bn.json                      |  19 +
+ client/i18n/lang/ca.json                      |  19 +
+ client/i18n/lang/cs.json                      |  19 +
+ client/i18n/lang/de.json                      |  19 +
+ client/i18n/lang/en.json                      |  19 +
+ client/i18n/lang/es.json                      |  19 +
+ client/i18n/lang/eu.json                      |  19 +
+ client/i18n/lang/fr.json                      |  19 +
+ client/i18n/lang/gl.json                      |  19 +
+ client/i18n/lang/hi.json                      |  19 +
+ client/i18n/lang/hu.json                      |  19 +
+ client/i18n/lang/it.json                      |  19 +
+ client/i18n/lang/ja.json                      |  19 +
+ client/i18n/lang/jv.json                      |  19 +
+ client/i18n/lang/ko.json                      |  19 +
+ client/i18n/lang/mr.json                      |  19 +
+ client/i18n/lang/nl.json                      |  19 +
+ client/i18n/lang/pa.json                      |  19 +
+ client/i18n/lang/pl.json                      |  19 +
+ client/i18n/lang/pt.json                      |  19 +
+ client/i18n/lang/ru.json                      |  19 +
+ client/i18n/lang/sk.json                      |  19 +
+ client/i18n/lang/sr.json                      |  19 +
+ client/i18n/lang/sv.json                      |  19 +
+ client/i18n/lang/ta.json                      |  19 +
+ client/i18n/lang/te.json                      |  19 +
+ client/i18n/lang/tr.json                      |  19 +
+ client/i18n/lang/uk.json                      |  19 +
+ client/i18n/lang/ur.json                      |  19 +
+ client/i18n/lang/vi.json                      |  19 +
+ client/i18n/lang/zh.json                      |  19 +
+ client/lib/forms/FormLogicConditionChecker.js |   2 +
+ client/lib/forms/media-recording.js           |  72 +++
+ client/test/nuxt/recording-input.spec.ts      | 180 ++++++++
+ 59 files changed, 1728 insertions(+), 15 deletions(-)
+ create mode 100644 api/app/Service/Forms/MediaRecordingFields.php
+ create mode 100644 api/tests/Feature/Forms/MediaRecordingSubmissionTest.php
+ create mode 100644 client/components/forms/heavy/RecordingInput.vue
+ create mode 100644 client/components/open/tables/components/OpenRecording.vue
+ create mode 100644 client/lib/forms/media-recording.js
+ create mode 100644 client/test/nuxt/recording-input.spec.ts
+
+diff --git a/api/app/Http/Requests/AnswerFormRequest.php b/api/app/Http/Requests/AnswerFormRequest.php
+index ce7e8b2..21dfff0 100644
+--- a/api/app/Http/Requests/AnswerFormRequest.php
++++ b/api/app/Http/Requests/AnswerFormRequest.php
+@@ -12,6 +12,7 @@ use App\Rules\ValidPhoneInputRule;
+ use App\Rules\ValidReCaptcha;
+ use App\Rules\ValidUrl;
+ use App\Service\Forms\FormLogicPropertyResolver;
++use App\Service\Forms\MediaRecordingFields;
+ use App\Service\Forms\SubmissionAttribution;
+ use Illuminate\Foundation\Http\FormRequest;
+ use Illuminate\Http\Request;
+@@ -250,6 +251,18 @@ class AnswerFormRequest extends FormRequest
+                 $this->requestRules[$property['id'] . '.*'] = [new StorageFile($this->getFieldMaxFileSize($property), $allowedFileTypes, $this->form, $property)];
+ 
+                 return ['array'];
++            case MediaRecordingFields::AUDIO:
++            case MediaRecordingFields::VIDEO:
++                // Moves (mm-recording): one stored audio/video file, validated like a `files` answer.
++                $this->requestRules[$property['id'] . '.*'] = [new StorageFile(
++                    $this->getFieldMaxFileSize($property),
++                    MediaRecordingFields::EXTENSIONS[$property['type']],
++                    $this->form,
++                    $property,
++                    MediaRecordingFields::MIME_PREFIXES
++                )];
++
++                return ['array', 'max:1'];
+             case 'email':
+                 return ['email:filter'];
+             case 'date':
+diff --git a/api/app/Http/Resources/FormSubmissionResource.php b/api/app/Http/Resources/FormSubmissionResource.php
+index 90d528a..d735e64 100644
+--- a/api/app/Http/Resources/FormSubmissionResource.php
++++ b/api/app/Http/Resources/FormSubmissionResource.php
+@@ -7,6 +7,7 @@ use Illuminate\Http\Resources\Json\JsonResource;
+ use Illuminate\Support\Facades\URL;
+ use Stevebauman\Purify\Facades\Purify;
+ use App\Service\Forms\SubmissionUrlService;
++use App\Service\Forms\MediaRecordingFields;
+ 
+ /**
+  * @property array $data
+@@ -85,8 +86,8 @@ class FormSubmissionResource extends JsonResource
+ 
+             $value = $data[$fieldId];
+ 
+-            // Files and signatures → signed URLs array
+-            if (in_array($type, ['files', 'signature'], true) && !empty($value)) {
++            // Files and signatures → signed URLs array (Moves (mm-recording): recordings too)
++            if (in_array($type, MediaRecordingFields::FILE_ANSWER_TYPES, true) && !empty($value)) {
+                 $fileItems = is_array($value) ? $value : [$value];
+                 $mapped = collect($fileItems)
+                     ->filter(fn ($file) => !is_null($file) && $file !== '')
+diff --git a/api/app/Jobs/Form/StoreFormSubmissionJob.php b/api/app/Jobs/Form/StoreFormSubmissionJob.php
+index a53bf00..95ed5e4 100644
+--- a/api/app/Jobs/Form/StoreFormSubmissionJob.php
++++ b/api/app/Jobs/Form/StoreFormSubmissionJob.php
+@@ -10,6 +10,7 @@ use App\Models\Forms\FormSubmission;
+ use App\Service\Billing\Feature;
+ use App\Service\Forms\FormAutoIncrementSequence;
+ use App\Service\Forms\FormLogicPropertyResolver;
++use App\Service\Forms\MediaRecordingFields;
+ use App\Service\Forms\SubmissionAttribution;
+ use App\Service\Storage\StorageFileNameParser;
+ use Illuminate\Bus\Queueable;
+@@ -335,6 +336,7 @@ class StoreFormSubmissionJob implements ShouldQueue
+             if (
+                 ($field['type'] == 'url' && isset($field['file_upload']) && $field['file_upload'])
+                 || $field['type'] == 'files'
++                || MediaRecordingFields::isRecording($field['type']) // Moves (mm-recording): recordings are stored like files
+             ) {
+                 if (is_array($answerValue)) {
+                     $processedFiles = [];
+@@ -519,7 +521,8 @@ class StoreFormSubmissionJob implements ShouldQueue
+             if (!isset($property['prefill']) || is_null($property['prefill'])) {
+                 return;
+             }
+-            if (in_array($property['type'], ['files']) || ($property['type'] == 'url' && isset($property['file_upload']) && $property['file_upload'])) {
++            // Moves (mm-recording): recordings have no prefill, like files
++            if (in_array($property['type'], ['files', ...MediaRecordingFields::TYPES]) || ($property['type'] == 'url' && isset($property['file_upload']) && $property['file_upload'])) {
+                 return;
+             }
+ 
+diff --git a/api/app/Rules/PropertyValidators/TypePropertyValidator.php b/api/app/Rules/PropertyValidators/TypePropertyValidator.php
+index 5d882c8..a822a77 100644
+--- a/api/app/Rules/PropertyValidators/TypePropertyValidator.php
++++ b/api/app/Rules/PropertyValidators/TypePropertyValidator.php
+@@ -60,6 +60,16 @@ class TypePropertyValidator implements PropertyValidatorInterface
+             'allowed_file_types' => ['type' => 'nullable'],
+         ],
+ 
++        // Moves (mm-recording): voice and video recording rules
++        'audio_recording' => [
++            'max_file_size' => ['type' => 'numeric', 'min' => 1],
++            'max_duration_seconds' => ['type' => 'integer', 'min' => 1, 'max' => 3600],
++        ],
++        'video_recording' => [
++            'max_file_size' => ['type' => 'numeric', 'min' => 1],
++            'max_duration_seconds' => ['type' => 'integer', 'min' => 1, 'max' => 3600],
++        ],
++
+         // Checkbox rules
+         'checkbox' => [
+             'use_toggle_switch' => ['type' => 'boolean'],
+diff --git a/api/app/Rules/StorageFile.php b/api/app/Rules/StorageFile.php
+index b371acc..4201f21 100644
+--- a/api/app/Rules/StorageFile.php
++++ b/api/app/Rules/StorageFile.php
+@@ -13,7 +13,8 @@ class StorageFile implements ValidationRule
+ {
+     public string $error = 'Invalid file.';
+ 
+-    public function __construct(public int $maxSize, public array $fileTypes = [], public ?Form $form = null, public ?array $field = null)
++    // Moves (mm-recording): $mimePrefixes limits the detected mime type (e.g. audio/, video/) for recordings.
++    public function __construct(public int $maxSize, public array $fileTypes = [], public ?Form $form = null, public ?array $field = null, public array $mimePrefixes = [])
+     {
+         $this->fileTypes = array_values(array_filter(array_map(
+             fn ($type) => strtolower(ltrim(trim($type), '.')),
+@@ -68,14 +69,39 @@ class StorageFile implements ValidationRule
+ 
+         if (count($this->fileTypes) > 0) {
+             $this->error = 'Incorrect file type. Allowed only: ' . implode(',', $this->fileTypes);
+-            return collect($this->fileTypes)->map(function ($type) {
++            if (!collect($this->fileTypes)->map(function ($type) {
+                 return strtolower($type);
+-            })->contains(strtolower($fileNameParser->extension));
++            })->contains(strtolower((string) $fileNameParser->extension))) {
++                return false;
++            }
++        }
++
++        if (count($this->mimePrefixes) > 0 && !$this->hasAllowedMimeType($filePath)) {
++            $this->error = 'Incorrect file type. Only audio or video files are allowed.';
++
++            return false;
+         }
+ 
+         return true;
+     }
+ 
++    // Moves (mm-recording): checks the stored temp file's detected mime type (content sniffing locally, Content-Type on S3).
++    // An undetectable type (application/octet-stream) falls back to the extension check above.
++    private function hasAllowedMimeType(string $filePath): bool
++    {
++        try {
++            $mimeType = strtolower((string) Storage::mimeType($filePath));
++        } catch (\Throwable) {
++            $mimeType = '';
++        }
++
++        if ($mimeType === '' || $mimeType === 'application/octet-stream') {
++            return true;
++        }
++
++        return collect($this->mimePrefixes)->contains(fn ($prefix) => str_starts_with($mimeType, $prefix));
++    }
++
+     public function validate(string $attribute, mixed $value, Closure $fail): void
+     {
+         if (!$this->passes($attribute, $value)) {
+diff --git a/api/app/Service/Forms/AgentFormFieldCatalog.php b/api/app/Service/Forms/AgentFormFieldCatalog.php
+index 5368e5a..004d5f2 100644
+--- a/api/app/Service/Forms/AgentFormFieldCatalog.php
++++ b/api/app/Service/Forms/AgentFormFieldCatalog.php
+@@ -22,6 +22,8 @@ class AgentFormFieldCatalog
+         'scale',
+         'slider',
+         'files',
++        'audio_recording', // Moves (mm-recording)
++        'video_recording', // Moves (mm-recording)
+         'signature',
+         'barcode',
+         'payment',
+@@ -138,6 +140,8 @@ class AgentFormFieldCatalog
+                 'scale' => ['scale_min_value', 'scale_max_value', 'scale_step_value'],
+                 'slider' => ['slider_min_value', 'slider_max_value', 'slider_step_value'],
+                 'files' => ['max_file_size', 'allowed_file_types'],
++                'audio_recording' => ['max_duration_seconds', 'max_file_size'], // Moves (mm-recording)
++                'video_recording' => ['max_duration_seconds', 'max_file_size'], // Moves (mm-recording)
+                 'barcode' => ['decoders'],
+                 'matrix' => ['rows', 'columns'],
+                 'payment' => ['amount', 'currency', 'stripe_account_id'],
+diff --git a/api/app/Service/Forms/FormLogicConditionChecker.php b/api/app/Service/Forms/FormLogicConditionChecker.php
+index 61150e9..33d17dc 100644
+--- a/api/app/Service/Forms/FormLogicConditionChecker.php
++++ b/api/app/Service/Forms/FormLogicConditionChecker.php
+@@ -193,6 +193,8 @@ class FormLogicConditionChecker
+             case 'multi_select':
+                 return $this->multiSelectConditionMet($propertyCondition, $value);
+             case 'files':
++            case MediaRecordingFields::AUDIO: // Moves (mm-recording): recordings use the files conditions
++            case MediaRecordingFields::VIDEO:
+                 return $this->filesConditionMet($propertyCondition, $value);
+             case 'matrix':
+                 return $this->matrixConditionMet($propertyCondition, $value);
+diff --git a/api/app/Service/Forms/FormSubmissionFormatter.php b/api/app/Service/Forms/FormSubmissionFormatter.php
+index 4d73542..d05c96f 100644
+--- a/api/app/Service/Forms/FormSubmissionFormatter.php
++++ b/api/app/Service/Forms/FormSubmissionFormatter.php
+@@ -165,7 +165,7 @@ class FormSubmissionFormatter
+                 }
+             } elseif ($field['type'] == 'matrix' && is_array($data[$field['id']])) {
+                 $returnArray[$field['name']] = $this->getMatrixString($data[$field['id']]);
+-            } elseif (in_array($field['type'], ['files', 'signature'])) {
++            } elseif (in_array($field['type'], MediaRecordingFields::FILE_ANSWER_TYPES)) { // Moves (mm-recording): recordings are stored like files
+                 if ($this->outputStringsOnly) {
+                     $formId = $this->form->id;
+                     $returnArray[$field['name']] = implode(
+@@ -253,7 +253,7 @@ class FormSubmissionFormatter
+                 } else {
+                     $field['value'] = $value;
+                 }
+-            } elseif (in_array($field['type'], ['files', 'signature'])) {
++            } elseif (in_array($field['type'], MediaRecordingFields::FILE_ANSWER_TYPES)) { // Moves (mm-recording): recordings are stored like files
+                 if ($this->outputStringsOnly) {
+                     $formId = $this->form->id;
+                     $emailData = collect($data[$field['id']])->map(function ($file) use ($formId) {
+diff --git a/api/app/Service/Forms/FormSummaryService.php b/api/app/Service/Forms/FormSummaryService.php
+index e5696ff..f9fb6d5 100644
+--- a/api/app/Service/Forms/FormSummaryService.php
++++ b/api/app/Service/Forms/FormSummaryService.php
+@@ -515,7 +515,8 @@ class FormSummaryService
+      */
+     private function generateSignedFileUrls(array $values, string $fieldType, int $formId): array
+     {
+-        if (!in_array($fieldType, ['files', 'signature'], true) || $formId <= 0) {
++        // Moves (mm-recording): recordings are stored like files
++        if (!in_array($fieldType, MediaRecordingFields::FILE_ANSWER_TYPES, true) || $formId <= 0) {
+             return $values;
+         }
+ 
+diff --git a/api/app/Service/Forms/MediaRecordingFields.php b/api/app/Service/Forms/MediaRecordingFields.php
+new file mode 100644
+index 0000000..4f45fa5
+--- /dev/null
++++ b/api/app/Service/Forms/MediaRecordingFields.php
+@@ -0,0 +1,33 @@
++<?php
++
++namespace App\Service\Forms;
++
++/**
++ * Moves (mm-recording): voice and video recording blocks.
++ * A recording answer is stored exactly like a `files` answer (a list of stored file names).
++ */
++class MediaRecordingFields
++{
++    public const AUDIO = 'audio_recording';
++
++    public const VIDEO = 'video_recording';
++
++    public const TYPES = [self::AUDIO, self::VIDEO];
++
++    /** Field types whose answers are stored files (signed URLs when read back). */
++    public const FILE_ANSWER_TYPES = ['files', 'signature', self::AUDIO, self::VIDEO];
++
++    /** Detected mime types a recording may have (any audio or video). */
++    public const MIME_PREFIXES = ['audio/', 'video/'];
++
++    /** File extensions a recording, or its "upload a file" fallback, may have. */
++    public const EXTENSIONS = [
++        self::AUDIO => ['webm', 'weba', 'ogg', 'oga', 'opus', 'mp3', 'mpeg', 'm4a', 'mp4', 'aac', 'wav', 'flac', 'caf', '3gp'],
++        self::VIDEO => ['webm', 'mp4', 'm4v', 'mov', 'ogv', 'ogg', 'mkv', '3gp'],
++    ];
++
++    public static function isRecording(?string $type): bool
++    {
++        return in_array($type, self::TYPES, true);
++    }
++}
+diff --git a/api/app/Service/Forms/SubmissionFilePathService.php b/api/app/Service/Forms/SubmissionFilePathService.php
+index 5187e2d..bc00e2b 100644
+--- a/api/app/Service/Forms/SubmissionFilePathService.php
++++ b/api/app/Service/Forms/SubmissionFilePathService.php
+@@ -14,7 +14,8 @@ class SubmissionFilePathService
+             ->filter(function ($property) {
+                 $type = $property['type'] ?? null;
+ 
+-                return in_array($type, ['files', 'signature'], true)
++                // Moves (mm-recording): recordings are stored like files
++                return in_array($type, MediaRecordingFields::FILE_ANSWER_TYPES, true)
+                     || ($type === 'url' && ($property['file_upload'] ?? false));
+             })
+             ->pluck('id')
+diff --git a/api/resources/data/forms/blocks_types.json b/api/resources/data/forms/blocks_types.json
+index 4d375b3..ef2a893 100644
+--- a/api/resources/data/forms/blocks_types.json
++++ b/api/resources/data/forms/blocks_types.json
+@@ -249,6 +249,34 @@
+     "summary_type": "text_list",
+     "default_values": {}
+   },
++  "audio_recording": {
++    "name": "audio_recording",
++    "title": "Voice recording",
++    "icon": "i-heroicons-microphone",
++    "default_block_name": "Record a voice note",
++    "bg_class": "bg-pink-100",
++    "text_class": "text-pink-900",
++    "available_in": ["classic", "focused"],
++    "is_input": true,
++    "summary_type": "text_list",
++    "default_values": {
++      "max_duration_seconds": 180
++    }
++  },
++  "video_recording": {
++    "name": "video_recording",
++    "title": "Video recording",
++    "icon": "i-heroicons-video-camera",
++    "default_block_name": "Record a video",
++    "bg_class": "bg-pink-100",
++    "text_class": "text-pink-900",
++    "available_in": ["classic", "focused"],
++    "is_input": true,
++    "summary_type": "text_list",
++    "default_values": {
++      "max_duration_seconds": 120
++    }
++  },
+   "signature": {
+     "name": "signature",
+     "title": "Signature",
+diff --git a/api/resources/data/open_filters.json b/api/resources/data/open_filters.json
+index 3eecae4..b9fa0d4 100644
+--- a/api/resources/data/open_filters.json
++++ b/api/resources/data/open_filters.json
+@@ -1005,6 +1005,50 @@
+       }
+     }
+   },
++  "audio_recording": {
++    "comparators": {
++      "is_empty": {
++        "expected_type": "boolean",
++        "format": {
++          "type": "enum",
++          "values": [
++            true
++          ]
++        }
++      },
++      "is_not_empty": {
++        "expected_type": "boolean",
++        "format": {
++          "type": "enum",
++          "values": [
++            true
++          ]
++        }
++      }
++    }
++  },
++  "video_recording": {
++    "comparators": {
++      "is_empty": {
++        "expected_type": "boolean",
++        "format": {
++          "type": "enum",
++          "values": [
++            true
++          ]
++        }
++      },
++      "is_not_empty": {
++        "expected_type": "boolean",
++        "format": {
++          "type": "enum",
++          "values": [
++            true
++          ]
++        }
++      }
++    }
++  },
+   "barcode": {
+     "comparators": {
+       "equals": {
+diff --git a/api/tests/Feature/Forms/MediaRecordingSubmissionTest.php b/api/tests/Feature/Forms/MediaRecordingSubmissionTest.php
+new file mode 100644
+index 0000000..f719498
+--- /dev/null
++++ b/api/tests/Feature/Forms/MediaRecordingSubmissionTest.php
+@@ -0,0 +1,105 @@
++<?php
++
++// Moves (mm-recording): voice and video recording answers are uploaded and stored like `files` answers.
++
++use App\Service\Forms\FormSubmissionFormatter;
++use App\Service\Storage\FileUploadPathService;
++use Illuminate\Http\UploadedFile;
++use Illuminate\Support\Facades\Storage;
++
++function recordingWebmBytes(): string
++{
++    // Minimal EBML header with the "webm" doctype: sniffed as video/webm, which MediaRecorder audio also is.
++    return hex2bin('1A45DFA39F4286810142F7810142F2810442F381084282847765626D42878104428581') . "\x02" . str_repeat("\0", 64);
++}
++
++function recordingM4aBytes(): string
++{
++    return pack('N', 24) . 'ftypM4A ' . pack('N', 0) . 'M4A mp42' . str_repeat("\0", 64);
++}
++
++function recordingPdfBytes(): string
++{
++    return "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF";
++}
++
++beforeEach(function () {
++    Storage::fake('local');
++    $user = $this->createUser();
++    $workspace = $this->createUserWorkspace($user);
++    $this->form = $this->createForm($user, $workspace, [
++        'properties' => [
++            ['id' => 'voice', 'name' => 'Voice note', 'type' => 'audio_recording', 'max_duration_seconds' => 180],
++            ['id' => 'video', 'name' => 'Intro video', 'type' => 'video_recording', 'max_duration_seconds' => 120],
++        ],
++    ]);
++    $this->uploadRecording = function (string $name, string $contents): string {
++        $upload = $this->post('/upload-file', [
++            'file' => UploadedFile::fake()->createWithContent($name, $contents),
++        ])->assertCreated();
++
++        return pathinfo($name, PATHINFO_FILENAME) . '_' . $upload->json('uuid') . '.' . pathinfo($name, PATHINFO_EXTENSION);
++    };
++});
++
++it('stores a recording answer like a file upload answer', function (string $fieldId, string $fileName, string $contents) {
++    $storedName = ($this->uploadRecording)($fileName, $contents);
++
++    $this->postJson(route('forms.answer', $this->form->slug), [$fieldId => [$storedName]])
++        ->assertSuccessful()
++        ->assertJson(['type' => 'success']);
++
++    $submission = $this->form->submissions()->first();
++    expect($submission)->not->toBeNull()
++        ->and($submission->data[$fieldId])->toBe([$storedName]);
++    Storage::assertExists(FileUploadPathService::getFileUploadPath($this->form->id, $storedName));
++
++    // Exports, emails and integrations get the file URL, like `files`.
++    $formatted = (new FormSubmissionFormatter($this->form, $submission->data))->outputStringsOnly()->getCleanKeyValue();
++    $fieldName = ($fieldId === 'voice' ? 'Voice note' : 'Intro video') . " ($fieldId)";
++    expect($formatted[$fieldName])->toContain('/forms/' . $this->form->id . '/submissions/file/');
++})->with([
++    'audio webm (Chrome, Firefox)' => ['voice', 'voice-recording.webm', recordingWebmBytes()],
++    'audio m4a (Safari)' => ['voice', 'voice-recording.m4a', recordingM4aBytes()],
++    'video webm' => ['video', 'video-recording.webm', recordingWebmBytes()],
++]);
++
++it('refuses a recording whose content is not audio or video', function () {
++    $storedName = ($this->uploadRecording)('voice-recording.webm', recordingPdfBytes());
++
++    $this->postJson(route('forms.answer', $this->form->slug), ['voice' => [$storedName]])
++        ->assertUnprocessable()
++        ->assertJsonValidationErrors('voice.0');
++
++    expect($this->form->submissions()->count())->toBe(0);
++});
++
++it('refuses a recording with a non media extension', function () {
++    $storedName = ($this->uploadRecording)('notes.pdf', recordingWebmBytes());
++
++    $this->postJson(route('forms.answer', $this->form->slug), ['voice' => [$storedName]])
++        ->assertUnprocessable()
++        ->assertJsonValidationErrors('voice.0');
++
++    expect($this->form->submissions()->count())->toBe(0);
++});
++
++it('accepts only one recording per answer', function () {
++    $first = ($this->uploadRecording)('voice-recording.webm', recordingWebmBytes());
++    $second = ($this->uploadRecording)('voice-recording.webm', recordingWebmBytes());
++
++    $this->postJson(route('forms.answer', $this->form->slug), ['voice' => [$first, $second]])
++        ->assertUnprocessable()
++        ->assertJsonValidationErrors('voice');
++});
++
++it('enforces the field size limit on recordings', function () {
++    $this->form->update(['properties' => [
++        ['id' => 'voice', 'name' => 'Voice note', 'type' => 'audio_recording', 'max_file_size' => 1],
++    ]]);
++    $storedName = ($this->uploadRecording)('voice-recording.webm', recordingWebmBytes() . str_repeat("\0", 1_100_000));
++
++    $this->postJson(route('forms.answer', $this->form->slug), ['voice' => [$storedName]])
++        ->assertUnprocessable()
++        ->assertJsonValidationErrors('voice.0');
++});
+diff --git a/client/components/forms/heavy/RecordingInput.vue b/client/components/forms/heavy/RecordingInput.vue
+new file mode 100644
+index 0000000..ab4ae8e
+--- /dev/null
++++ b/client/components/forms/heavy/RecordingInput.vue
+@@ -0,0 +1,416 @@
++<template>
++  <!-- Moves (mm-recording): record a voice note or a video right on the form, or upload a file instead. -->
++  <InputWrapper v-bind="inputWrapperProps">
++    <template v-if="$slots.label" #label>
++      <slot name="label" />
++    </template>
++
++    <div
++      :style="inputStyle"
++      :class="ui.container({ class: [props.ui?.slots?.container, 'gap-3 p-4'] })"
++    >
++      <p role="status" class="sr-only">{{ announcement }}</p>
++
++      <div v-if="status === 'uploading'" class="text-center text-neutral-600 dark:text-neutral-400">
++        <Loader class="mx-auto h-6 w-6" />
++        <p class="mt-2 text-sm">{{ $t('forms.fileInput.uploadingFile') }}</p>
++        <UButton
++          ref="cancelButton"
++          class="mt-2"
++          type="button"
++          color="neutral"
++          variant="outline"
++          size="sm"
++          @click="cancelUpload"
++        >
++          {{ $t('forms.fileInput.cancelUpload') }}
++        </UButton>
++      </div>
++
++      <template v-else-if="isRecording">
++        <video
++          v-if="isVideo"
++          ref="livePreview"
++          autoplay
++          muted
++          playsinline
++          class="w-full max-h-72 rounded-lg bg-black object-cover -scale-x-100"
++        />
++        <div class="flex flex-wrap items-center justify-center gap-3">
++          <span class="flex items-center gap-2 text-sm font-medium text-neutral-700 dark:text-neutral-200">
++            <span class="size-2.5 rounded-full bg-red-500 animate-pulse" aria-hidden="true" />
++            {{ $t('forms.recordingInput.recording') }}
++            <span dir="ltr" class="tabular-nums">{{ formatRecordingTime(elapsed) }} / {{ formatRecordingTime(maxSeconds) }}</span>
++          </span>
++          <UButton
++            ref="stopButton"
++            type="button"
++            color="neutral"
++            variant="outline"
++            size="sm"
++            icon="i-heroicons-stop-solid"
++            :loading="status === 'requesting'"
++            @click="stopRecording"
++          >
++            {{ $t('forms.recordingInput.stop') }}
++          </UButton>
++        </div>
++      </template>
++
++      <template v-else-if="playbackSrc">
++        <video
++          v-if="isVideo"
++          :key="playbackSrc"
++          :src="playbackSrc"
++          controls
++          playsinline
++          preload="metadata"
++          class="w-full max-h-80 rounded-lg bg-black"
++          @loadedmetadata="fixInfiniteDuration"
++        />
++        <audio
++          v-else
++          :key="playbackSrc"
++          :src="playbackSrc"
++          controls
++          preload="metadata"
++          class="w-full dark:[color-scheme:dark]"
++          @loadedmetadata="fixInfiniteDuration"
++        />
++        <div v-if="!disabled" class="flex flex-wrap items-center justify-center gap-2">
++          <UButton
++            ref="recordButton"
++            type="button"
++            color="neutral"
++            variant="outline"
++            size="sm"
++            :icon="recordIcon"
++            :disabled="uploadLocked"
++            @click="startRecording"
++          >
++            {{ $t('forms.recordingInput.recordAgain') }}
++          </UButton>
++          <UButton
++            type="button"
++            color="neutral"
++            variant="ghost"
++            size="sm"
++            icon="i-heroicons-trash"
++            :aria-label="$t('forms.recordingInput.remove')"
++            :disabled="uploadLocked"
++            @click="removeRecording"
++          />
++        </div>
++      </template>
++
++      <template v-else-if="!disabled">
++        <UButton
++          :id="id || name"
++          ref="recordButton"
++          type="button"
++          color="form"
++          variant="solid"
++          :icon="recordIcon"
++          :disabled="uploadLocked"
++          :aria-describedby="descriptionIds"
++          :aria-invalid="hasError || !!error || undefined"
++          @click="startRecording"
++        >
++          {{ $t(isVideo ? 'forms.recordingInput.recordVideo' : 'forms.recordingInput.recordAudio') }}
++        </UButton>
++        <p class="text-xs text-neutral-600 dark:text-neutral-300">
++          {{ $t('forms.recordingInput.maxDuration', { duration: formatRecordingTime(maxSeconds) }) }}
++        </p>
++      </template>
++
++      <span v-else class="text-sm text-neutral-500">-</span>
++
++      <template v-if="!disabled && !isRecording && status !== 'uploading'">
++        <input
++          ref="fileInput"
++          class="hidden"
++          type="file"
++          :accept="`${kind}/*`"
++          @change="onFileChosen"
++        >
++        <button
++          type="button"
++          class="text-xs text-neutral-600 underline underline-offset-2 hover:text-neutral-900 dark:text-neutral-300 dark:hover:text-white disabled:cursor-not-allowed"
++          :disabled="uploadLocked"
++          @click="fileInput?.click()"
++        >
++          {{ $t('forms.recordingInput.orUpload') }}
++        </button>
++      </template>
++    </div>
++
++    <p role="alert" class="text-sm text-red-700 dark:text-red-300" :class="{ 'mt-2': error }">
++      {{ error }}
++    </p>
++    <template v-if="$slots.help" #help>
++      <slot name="help" />
++    </template>
++    <template v-if="$slots.error" #error>
++      <slot name="error" />
++    </template>
++  </InputWrapper>
++</template>
++
++<script setup>
++// Moves (mm-recording): records with MediaRecorder, uploads the Blob through the same path as FileInput
++// (local /upload-file or S3 signed URL) and stores the same answer shape: a list with one stored file name.
++import { inputProps, useFormInput } from '../useFormInput.js'
++import { fileInputTheme } from '~/lib/forms/themes/file-input.theme.js'
++import { abortableFileRequest, storeFile } from '~/lib/file-uploads.js'
++import {
++  DEFAULT_MAX_DURATION,
++  RECORDING_EXTENSIONS,
++  fixInfiniteDuration,
++  formatRecordingTime,
++  pickRecordingMimeType,
++  recordingBitrate,
++  recordingFileInfo,
++  recordingUrl,
++} from '~/lib/forms/media-recording.js'
++
++const props = defineProps({
++  ...inputProps,
++  mode: { type: String, default: 'audio' }, // audio | video
++  maxDurationSeconds: { type: Number, default: null },
++  mbLimit: { type: Number, default: 5 },
++  beginFileUpload: { type: Function, default: null },
++  uploadLocked: { type: Boolean, default: false },
++})
++
++const emit = defineEmits(['update:modelValue', 'focus', 'blur'])
++
++const { compVal, inputStyle, inputWrapperProps, descriptionIds, hasError, ui } = useFormInput(props, { emit }, {
++  variants: fileInputTheme,
++})
++const { t } = useI18n()
++
++const BLOCKED_ERRORS = ['NotAllowedError', 'SecurityError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError']
++
++const isVideo = computed(() => props.mode === 'video')
++const kind = computed(() => (isVideo.value ? 'video' : 'audio'))
++const recordIcon = computed(() => (isVideo.value ? 'i-heroicons-video-camera' : 'i-heroicons-microphone'))
++const maxSeconds = computed(() => (props.maxDurationSeconds > 0 ? props.maxDurationSeconds : DEFAULT_MAX_DURATION[kind.value]))
++
++const status = ref('idle') // idle | requesting | recording | uploading
++const isRecording = computed(() => ['requesting', 'recording'].includes(status.value))
++const elapsed = ref(0)
++const error = ref('')
++const announcement = ref('')
++const localSrc = ref(null)
++const livePreview = ref(null)
++const fileInput = ref(null)
++const recordButton = ref(null)
++const stopButton = ref(null)
++const cancelButton = ref(null)
++
++const playbackSrc = computed(() => localSrc.value || recordingUrl(compVal.value))
++
++let stream = null
++let recorder = null
++let chunks = []
++let startedAt = 0
++let timer = null
++let autoStopped = false
++let uploadController = null
++let releaseUpload = null
++let unmounted = false
++
++// Submissions come back as [{ file_url, file_name }]; keep the stored value a list of strings like FileInput does.
++watch(compVal, (value) => {
++  if (Array.isArray(value) && value.some(item => item && typeof item === 'object')) {
++    compVal.value = value.map(item => (typeof item === 'object' ? item?.file_url : item)).filter(Boolean)
++  }
++  if (!value || (Array.isArray(value) && !value.length)) setLocalSrc(null)
++}, { immediate: true })
++
++function focusRef(target) {
++  nextTick(() => (target.value?.$el ?? target.value)?.focus?.())
++}
++
++function setLocalSrc(src) {
++  if (localSrc.value) URL.revokeObjectURL(localSrc.value)
++  localSrc.value = src
++}
++
++function holdSubmit() {
++  releaseUpload ??= props.beginFileUpload?.()
++}
++
++function releaseSubmit() {
++  releaseUpload?.()
++  releaseUpload = null
++}
++
++function cleanupStream() {
++  clearInterval(timer)
++  timer = null
++  stream?.getTracks().forEach(track => track.stop())
++  stream = null
++  if (livePreview.value) livePreview.value.srcObject = null
++}
++
++function startRecording() {
++  if (props.disabled || props.uploadLocked || isRecording.value || status.value === 'uploading') return
++  error.value = ''
++  announcement.value = ''
++  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
++    error.value = t('forms.recordingInput.notSupported')
++    return
++  }
++
++  status.value = 'requesting'
++  holdSubmit()
++  const constraints = isVideo.value
++    ? { audio: true, video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } }
++    : { audio: true }
++
++  navigator.mediaDevices.getUserMedia(constraints)
++    .then((mediaStream) => {
++      stream = mediaStream
++      if (unmounted || status.value !== 'requesting') return cleanupStream()
++
++      const mimeType = pickRecordingMimeType(kind.value)
++      const bitrate = recordingBitrate(kind.value, props.mbLimit, maxSeconds.value)
++      recorder = new MediaRecorder(stream, {
++        ...(mimeType && { mimeType }),
++        ...(isVideo.value ? { videoBitsPerSecond: bitrate, audioBitsPerSecond: 96_000 } : { audioBitsPerSecond: bitrate }),
++      })
++      chunks = []
++      autoStopped = false
++      recorder.ondataavailable = (event) => { if (event.data?.size) chunks.push(event.data) }
++      recorder.onstop = onRecorderStop
++      recorder.start(1000)
++
++      startedAt = Date.now()
++      elapsed.value = 0
++      status.value = 'recording'
++      timer = setInterval(tick, 250)
++      nextTick(() => { if (livePreview.value) livePreview.value.srcObject = stream })
++      focusRef(stopButton)
++    })
++    .catch((err) => {
++      cleanupStream()
++      recorder = null
++      status.value = 'idle'
++      releaseSubmit()
++      error.value = BLOCKED_ERRORS.includes(err?.name)
++        ? t(isVideo.value ? 'forms.recordingInput.cameraBlocked' : 'forms.recordingInput.micBlocked')
++        : t('forms.recordingInput.notSupported')
++    })
++}
++
++function tick() {
++  elapsed.value = (Date.now() - startedAt) / 1000
++  if (elapsed.value >= maxSeconds.value) {
++    autoStopped = true
++    stopRecording()
++  }
++}
++
++function stopRecording() {
++  clearInterval(timer)
++  timer = null
++  if (recorder?.state === 'recording') recorder.stop()
++}
++
++function onRecorderStop() {
++  const mimeType = recorder?.mimeType || chunks[0]?.type
++  recorder = null
++  cleanupStream()
++  if (unmounted) return
++
++  const { type, extension } = recordingFileInfo(mimeType, kind.value)
++  const blob = new Blob(chunks, { type })
++  chunks = []
++  if (!blob.size) {
++    status.value = 'idle'
++    releaseSubmit()
++    error.value = t('forms.recordingInput.empty')
++    focusRef(recordButton)
++    return
++  }
++
++  if (autoStopped) announcement.value = t('forms.recordingInput.autoStopped')
++  uploadFile(new File([blob], `${isVideo.value ? 'video' : 'voice'}-recording.${extension}`, { type }))
++}
++
++function uploadFile(file) {
++  if (file.size > props.mbLimit * 1_000_000) {
++    status.value = 'idle'
++    releaseSubmit()
++    error.value = t('forms.recordingInput.tooLarge', { count: props.mbLimit })
++    focusRef(recordButton)
++    return
++  }
++
++  status.value = 'uploading'
++  holdSubmit()
++  const controller = new AbortController()
++  uploadController = controller
++  focusRef(cancelButton)
++
++  abortableFileRequest(controller.signal, signal => storeFile(file, { signal }))
++    .then((response) => {
++      if (unmounted || controller.signal.aborted) return
++      const basename = file.name.split('.').slice(0, -1).join('.')
++      setLocalSrc(URL.createObjectURL(file))
++      compVal.value = [`${basename}_${response.uuid}.${response.extension}`]
++      announcement.value = t('forms.recordingInput.saved')
++    })
++    .catch(() => {
++      if (!unmounted && !controller.signal.aborted) error.value = t('forms.fileInput.uploadFailed')
++    })
++    .finally(() => {
++      if (uploadController === controller) uploadController = null
++      if (unmounted) return
++      status.value = 'idle'
++      releaseSubmit()
++      focusRef(recordButton)
++    })
++}
++
++function cancelUpload() {
++  uploadController?.abort()
++}
++
++function onFileChosen(event) {
++  const file = event.target.files?.[0]
++  event.target.value = ''
++  if (!file || props.disabled || props.uploadLocked) return
++
++  const extension = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : ''
++  const typeMatches = !file.type || file.type.startsWith(`${kind.value}/`)
++  if (!typeMatches || !RECORDING_EXTENSIONS[kind.value].includes(extension)) {
++    error.value = t(isVideo.value ? 'forms.recordingInput.invalidVideoFile' : 'forms.recordingInput.invalidAudioFile')
++    return
++  }
++  error.value = ''
++  uploadFile(file)
++}
++
++function removeRecording() {
++  if (props.disabled || props.uploadLocked) return
++  compVal.value = []
++  setLocalSrc(null)
++  announcement.value = t('forms.fileInput.fileRemoved', { name: t('forms.recordingInput.recording') })
++  focusRef(recordButton)
++}
++
++onBeforeUnmount(() => {
++  unmounted = true
++  if (recorder?.state === 'recording') {
++    recorder.onstop = null
++    recorder.stop()
++  }
++  recorder = null
++  cleanupStream()
++  uploadController?.abort()
++  releaseSubmit()
++  setLocalSrc(null)
++})
++</script>
+diff --git a/client/components/open/forms/BlockRenderer.vue b/client/components/open/forms/BlockRenderer.vue
+index 0ebb156..7e1ea97 100644
+--- a/client/components/open/forms/BlockRenderer.vue
++++ b/client/components/open/forms/BlockRenderer.vue
+@@ -138,6 +138,7 @@ import TextBlock from '~/components/forms/core/TextBlock.vue'
+ import { shuffleArray } from '~/lib/utils.js'
+ import { getFieldOptions } from '~/lib/forms/field-options.js'
+ import { loadMentionParser } from '~/lib/forms/mention-parser-loader.js'
++import { RECORDING_TYPES, recordingKind } from '~/lib/forms/media-recording.js' // Moves (mm-recording)
+ 
+ const props = defineProps({
+   block: { type: Object, required: false, default: null },
+@@ -215,6 +216,8 @@ const componentInfo = computed(() => {
+       multi_select: 'SelectInput',
+       date: 'DateInput',
+       files: 'FileInput',
++      audio_recording: 'RecordingInput', // Moves (mm-recording)
++      video_recording: 'RecordingInput', // Moves (mm-recording)
+       checkbox: 'CheckboxInput',
+       url: 'TextInput',
+       email: 'TextInput',
+@@ -342,7 +345,8 @@ const boundProps = computed(() => {
+     inputProperties.columns = field.columns
+   }
+   if (field.type === 'barcode') inputProperties.decoders = field.decoders
+-  if (isFileField || field.type === 'signature') {
++  const isRecordingField = RECORDING_TYPES.includes(field.type) // Moves (mm-recording)
++  if (isFileField || isRecordingField || field.type === 'signature') {
+     inputProperties.beginFileUpload = props.formManager?.beginFileUpload
+     inputProperties.uploadLocked = props.formManager?.state?.isProcessing
+   }
+@@ -374,6 +378,13 @@ const boundProps = computed(() => {
+     if (field?.max_file_size > 0) maxFileSize = Math.min(field.max_file_size, maxFileSize)
+     inputProperties.mbLimit = maxFileSize
+     inputProperties.accept = field.allowed_file_types || ''
++  } else if (isRecordingField) {
++    // Moves (mm-recording): same size limit as files, plus the recording mode and max length
++    let maxFileSize = (form.value?.workspace && form.value?.workspace.max_file_size) ? form.value?.workspace?.max_file_size : 10
++    if (field?.max_file_size > 0) maxFileSize = Math.min(field.max_file_size, maxFileSize)
++    inputProperties.mbLimit = maxFileSize
++    inputProperties.mode = recordingKind(field.type)
++    inputProperties.maxDurationSeconds = parseInt(field.max_duration_seconds) || null
+   } else if (field.type === 'rating') {
+     inputProperties.numberOfStars = parseInt(field.rating_max_value) ?? 5
+   } else if (field.type === 'scale') {
+diff --git a/client/components/open/forms/components/form-components/FormSubmissionSettings.vue b/client/components/open/forms/components/form-components/FormSubmissionSettings.vue
+index 1d206d0..bf86c01 100644
+--- a/client/components/open/forms/components/form-components/FormSubmissionSettings.vue
++++ b/client/components/open/forms/components/form-components/FormSubmissionSettings.vue
+@@ -349,6 +349,7 @@
+ 
+ <script setup>
+ import PlanTag from "~/components/app/PlanTag.vue"
++import { RECORDING_TYPES } from "~/lib/forms/media-recording.js" // Moves (mm-recording)
+ import { usePdfTemplates } from '~/composables/query/forms/usePdfTemplates'
+ import {
+   SUBMISSION_RETENTION_SHORTCUTS,
+@@ -390,7 +391,7 @@ const filterableFields = computed(() => {
+     .filter((field) => {
+       return (
+         !field.hidden &&
+-        !["files", "signature", "multi_select", "matrix", 'payment'].includes(field.type)
++        !["files", "signature", "multi_select", "matrix", 'payment', ...RECORDING_TYPES].includes(field.type) // Moves (mm-recording)
+       )
+     })
+     .map((field) => {
+diff --git a/client/components/open/forms/components/summary/TextListSummary.vue b/client/components/open/forms/components/summary/TextListSummary.vue
+index 48fb049..6905943 100644
+--- a/client/components/open/forms/components/summary/TextListSummary.vue
++++ b/client/components/open/forms/components/summary/TextListSummary.vue
+@@ -122,6 +122,7 @@
+ 
+ <script setup>
+ import { useFormSummary } from "~/composables/query/forms/useFormSummary"
++import { RECORDING_TYPES } from "~/lib/forms/media-recording.js" // Moves (mm-recording)
+ 
+ const props = defineProps({
+   field: { type: Object, required: true },
+@@ -132,7 +133,7 @@ const props = defineProps({
+ const { fieldValues } = useFormSummary()
+ 
+ const fieldType = computed(() => props.field.type)
+-const isFileType = computed(() => ['files', 'signature'].includes(fieldType.value))
++const isFileType = computed(() => ['files', 'signature', ...RECORDING_TYPES].includes(fieldType.value)) // Moves (mm-recording): recordings are files
+ 
+ const displayedValues = ref([...(props.field.data?.values || [])])
+ const nextOffset = ref(props.field.data?.next_offset || 10)
+diff --git a/client/components/open/forms/fields/components/FieldOptions.vue b/client/components/open/forms/fields/components/FieldOptions.vue
+index 3a1d7a4..0907c6f 100644
+--- a/client/components/open/forms/fields/components/FieldOptions.vue
++++ b/client/components/open/forms/fields/components/FieldOptions.vue
+@@ -95,6 +95,39 @@
+       />
+     </div>
+ 
++    <!-- Moves (mm-recording): voice and video recording options -->
++    <div
++      v-if="isRecordingField"
++      class="px-4"
++    >
++      <EditorSectionHeader
++        :icon="field.type === 'video_recording' ? 'i-heroicons-video-camera' : 'i-heroicons-microphone'"
++        :title="field.type === 'video_recording' ? 'Video recording' : 'Voice recording'"
++      />
++      <text-input
++        name="max_duration_seconds"
++        class="mt-3"
++        :form="field"
++        native-type="number"
++        :min="1"
++        :max="3600"
++        label="Maximum length (in seconds)"
++        :placeholder="field.type === 'video_recording' ? '120' : '180'"
++        help="Recording stops automatically at this length"
++      />
++      <text-input
++        name="max_file_size"
++        class="mt-3"
++        :form="field"
++        native-type="number"
++        :min="1"
++        :max="mbLimit"
++        label="Maximum file size (in MB)"
++        :placeholder="`1MB - ${mbLimit}MB`"
++        help="Applies to recordings and uploaded files"
++      />
++    </div>
++
+     <!-- Barcode Reader -->
+     <div
+       v-if="field.type === 'barcode'"
+@@ -490,7 +523,7 @@
+         label="Pre-filled value"
+       />
+       <text-input
+-        v-else-if="!['files', 'signature', 'rich_text', 'payment'].includes(field.type)"
++        v-else-if="!['files', 'signature', 'rich_text', 'payment'].includes(field.type) && !isRecordingField"
+         name="prefill"
+         class="mt-3"
+         :form="field"
+@@ -655,6 +688,7 @@ import MentionInput from '~/components/forms/heavy/MentionInput.vue'
+ import { format } from 'date-fns'
+ import { default as _has } from 'lodash/has'
+ import blocksTypes from '~/data/blocks_types.json'
++import { RECORDING_TYPES } from '~/lib/forms/media-recording.js' // Moves (mm-recording)
+ import BlockMediaOptions from '~/components/open/forms/components/media/BlockMediaOptions.vue'
+ 
+ export default {
+@@ -676,7 +710,7 @@ export default {
+   },
+   data() {
+     return {
+-      typesWithoutPlaceholder: ['date', 'checkbox', 'files', 'payment', 'matrix', 'signature', 'barcode', 'scale', 'slider', 'rating'],
++      typesWithoutPlaceholder: ['date', 'checkbox', 'files', 'payment', 'matrix', 'signature', 'barcode', 'scale', 'slider', 'rating', ...RECORDING_TYPES], // Moves (mm-recording): no placeholder on recordings
+       allCountries: countryCodes,
+       barcodeDecodersOptions: [
+         { name: 'QR Code', value: 'qr_reader' },
+@@ -694,6 +728,9 @@ export default {
+     isFocused() {
+       return this.form?.presentation_style === 'focused'
+     },
++    isRecordingField() {
++      return RECORDING_TYPES.includes(this.field.type) // Moves (mm-recording)
++    },
+     hasPlaceholder() {
+       return !this.typesWithoutPlaceholder.includes(this.field.type)
+     },
+diff --git a/client/components/open/tables/OpenTable.vue b/client/components/open/tables/OpenTable.vue
+index 2bb1341..5c4ec77 100644
+--- a/client/components/open/tables/OpenTable.vue
++++ b/client/components/open/tables/OpenTable.vue
+@@ -214,6 +214,7 @@ import OpenSelect from "./components/OpenSelect.vue"
+ import OpenMatrix from "./components/OpenMatrix.vue"
+ import OpenDate from "./components/OpenDate.vue"
+ import OpenFile from "./components/OpenFile.vue"
++import OpenRecording from "./components/OpenRecording.vue" // Moves (mm-recording)
+ import OpenCheckbox from "./components/OpenCheckbox.vue"
+ import OpenPayment from "./components/OpenPayment.vue"
+ import OpenSubmissionStatus from "./components/OpenSubmissionStatus.vue"
+@@ -285,6 +286,8 @@ const fieldComponents = {
+   email: OpenText,
+   phone_number: OpenText,
+   signature: OpenFile,
++  audio_recording: OpenRecording, // Moves (mm-recording)
++  video_recording: OpenRecording, // Moves (mm-recording)
+   payment: OpenPayment,
+   barcode: OpenText,
+   status: OpenSubmissionStatus,
+diff --git a/client/components/open/tables/components/OpenRecording.vue b/client/components/open/tables/components/OpenRecording.vue
+new file mode 100644
+index 0000000..4e57ef6
+--- /dev/null
++++ b/client/components/open/tables/components/OpenRecording.vue
+@@ -0,0 +1,38 @@
++<template>
++  <!-- Moves (mm-recording): inline player for voice and video recording answers in the submissions table. -->
++  <div class="text-xs">
++    <template v-for="file in files" :key="file.file_url">
++      <video
++        v-if="isVideo"
++        :src="file.file_url"
++        controls
++        playsinline
++        preload="metadata"
++        class="h-24 max-w-48 rounded bg-black"
++        :aria-label="file.file_name"
++        @loadedmetadata="fixInfiniteDuration"
++      />
++      <audio
++        v-else
++        :src="file.file_url"
++        controls
++        preload="metadata"
++        class="h-8 w-56 dark:[color-scheme:dark]"
++        :aria-label="file.file_name"
++        @loadedmetadata="fixInfiniteDuration"
++      />
++    </template>
++  </div>
++</template>
++
++<script setup>
++import { fixInfiniteDuration } from '~/lib/forms/media-recording.js'
++
++const props = defineProps({
++  value: { type: Array, required: false, default: null },
++  property: { type: Object, required: false, default: null },
++})
++
++const isVideo = computed(() => props.property?.type === 'video_recording')
++const files = computed(() => (Array.isArray(props.value) ? props.value.filter(file => file?.file_url) : []))
++</script>
+diff --git a/client/composables/components/useComponentRegistry.js b/client/composables/components/useComponentRegistry.js
+index ee7327c..4d40673 100644
+--- a/client/composables/components/useComponentRegistry.js
++++ b/client/composables/components/useComponentRegistry.js
+@@ -39,6 +39,7 @@ const heavyFormComponentsRegistry = new Map([
+   ['DateInput', () => import('~/components/forms/heavy/DateInput.vue')],
+   ['SignatureInput', () => import('~/components/forms/heavy/SignatureInput.vue')],
+   ['FileInput', () => import('~/components/forms/heavy/FileInput.vue')],
++  ['RecordingInput', () => import('~/components/forms/heavy/RecordingInput.vue')], // Moves (mm-recording)
+   ['ImageInput', () => import('~/components/forms/heavy/ImageInput.vue')],
+   ['AudioInput', () => import('~/components/forms/heavy/AudioInput.vue')],
+   ['LogicConfirmationModal', () => import('~/components/forms/heavy/LogicConfirmationModal.vue')],
+diff --git a/client/data/blocks_types.json b/client/data/blocks_types.json
+index 4d375b3..ef2a893 100644
+--- a/client/data/blocks_types.json
++++ b/client/data/blocks_types.json
+@@ -249,6 +249,34 @@
+     "summary_type": "text_list",
+     "default_values": {}
+   },
++  "audio_recording": {
++    "name": "audio_recording",
++    "title": "Voice recording",
++    "icon": "i-heroicons-microphone",
++    "default_block_name": "Record a voice note",
++    "bg_class": "bg-pink-100",
++    "text_class": "text-pink-900",
++    "available_in": ["classic", "focused"],
++    "is_input": true,
++    "summary_type": "text_list",
++    "default_values": {
++      "max_duration_seconds": 180
++    }
++  },
++  "video_recording": {
++    "name": "video_recording",
++    "title": "Video recording",
++    "icon": "i-heroicons-video-camera",
++    "default_block_name": "Record a video",
++    "bg_class": "bg-pink-100",
++    "text_class": "text-pink-900",
++    "available_in": ["classic", "focused"],
++    "is_input": true,
++    "summary_type": "text_list",
++    "default_values": {
++      "max_duration_seconds": 120
++    }
++  },
+   "signature": {
+     "name": "signature",
+     "title": "Signature",
+diff --git a/client/data/open_filters.json b/client/data/open_filters.json
+index 3eecae4..b9fa0d4 100644
+--- a/client/data/open_filters.json
++++ b/client/data/open_filters.json
+@@ -1005,6 +1005,50 @@
+       }
+     }
+   },
++  "audio_recording": {
++    "comparators": {
++      "is_empty": {
++        "expected_type": "boolean",
++        "format": {
++          "type": "enum",
++          "values": [
++            true
++          ]
++        }
++      },
++      "is_not_empty": {
++        "expected_type": "boolean",
++        "format": {
++          "type": "enum",
++          "values": [
++            true
++          ]
++        }
++      }
++    }
++  },
++  "video_recording": {
++    "comparators": {
++      "is_empty": {
++        "expected_type": "boolean",
++        "format": {
++          "type": "enum",
++          "values": [
++            true
++          ]
++        }
++      },
++      "is_not_empty": {
++        "expected_type": "boolean",
++        "format": {
++          "type": "enum",
++          "values": [
++            true
++          ]
++        }
++      }
++    }
++  },
+   "barcode": {
+     "comparators": {
+       "equals": {
+diff --git a/client/i18n/lang/ar.json b/client/i18n/lang/ar.json
+index a9323b4..85ae9ce 100644
+--- a/client/i18n/lang/ar.json
++++ b/client/i18n/lang/ar.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "تحميل ملف بدلاً من ذلك",
+             "clear": "مسح"
+         },
++        "recordingInput": {
++            "recordAudio": "سجّل ملاحظة صوتية",
++            "recordVideo": "سجّل فيديو",
++            "stop": "إيقاف التسجيل",
++            "recording": "جارٍ التسجيل",
++            "maxDuration": "حتى {duration}",
++            "recordAgain": "سجّل مرة أخرى",
++            "orUpload": "أو ارفع ملفًا",
++            "remove": "إزالة التسجيل",
++            "saved": "تمت إضافة التسجيل",
++            "autoStopped": "تم الوصول إلى الحد الأقصى للمدة وتوقف التسجيل.",
++            "micBlocked": "الوصول إلى الميكروفون محظور. اسمح به في إعدادات المتصفح، أو ارفع ملفًا بدلًا من ذلك.",
++            "cameraBlocked": "الوصول إلى الكاميرا أو الميكروفون محظور. اسمح به في إعدادات المتصفح، أو ارفع ملفًا بدلًا من ذلك.",
++            "notSupported": "التسجيل غير مدعوم في هذا المتصفح. يُرجى رفع ملف بدلًا من ذلك.",
++            "empty": "لم يتم تسجيل أي شيء. يُرجى المحاولة مرة أخرى.",
++            "tooLarge": "حجم التسجيل أكبر من {count} ميغابايت. سجّل مقطعًا أقصر أو ارفع ملفًا أصغر.",
++            "invalidAudioFile": "يُرجى اختيار ملف صوتي.",
++            "invalidVideoFile": "يُرجى اختيار ملف فيديو."
++        },
+         "barcodeInput": {
+             "clearCode": "مسح الرمز الممسوح ضوئيًا",
+             "clickToOpenCamera": "انقر لفتح كاميرا"
+diff --git a/client/i18n/lang/bn.json b/client/i18n/lang/bn.json
+index 48e3fd8..a2a4dad 100644
+--- a/client/i18n/lang/bn.json
++++ b/client/i18n/lang/bn.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "পরিবর্তে ফাইল আপলোড করুন",
+             "clear": "পরিষ্কার"
+         },
++        "recordingInput": {
++            "recordAudio": "ভয়েস নোট রেকর্ড করুন",
++            "recordVideo": "ভিডিও রেকর্ড করুন",
++            "stop": "রেকর্ডিং বন্ধ করুন",
++            "recording": "রেকর্ড হচ্ছে",
++            "maxDuration": "সর্বোচ্চ {duration}",
++            "recordAgain": "আবার রেকর্ড করুন",
++            "orUpload": "অথবা একটি ফাইল আপলোড করুন",
++            "remove": "রেকর্ডিং সরান",
++            "saved": "রেকর্ডিং যোগ করা হয়েছে",
++            "autoStopped": "সর্বোচ্চ দৈর্ঘ্যে পৌঁছেছে, রেকর্ডিং বন্ধ হয়েছে।",
++            "micBlocked": "মাইক্রোফোনের অনুমতি ব্লক করা আছে। ব্রাউজারের সেটিংসে অনুমতি দিন, অথবা এর বদলে একটি ফাইল আপলোড করুন।",
++            "cameraBlocked": "ক্যামেরা বা মাইক্রোফোনের অনুমতি ব্লক করা আছে। ব্রাউজারের সেটিংসে অনুমতি দিন, অথবা এর বদলে একটি ফাইল আপলোড করুন।",
++            "notSupported": "এই ব্রাউজারে রেকর্ডিং সমর্থিত নয়। অনুগ্রহ করে এর বদলে একটি ফাইল আপলোড করুন।",
++            "empty": "কিছুই রেকর্ড হয়নি। অনুগ্রহ করে আবার চেষ্টা করুন।",
++            "tooLarge": "রেকর্ডিংটি {count}MB-এর চেয়ে বড়। ছোট রেকর্ডিং করুন বা ছোট ফাইল আপলোড করুন।",
++            "invalidAudioFile": "অনুগ্রহ করে একটি অডিও ফাইল বেছে নিন।",
++            "invalidVideoFile": "অনুগ্রহ করে একটি ভিডিও ফাইল বেছে নিন।"
++        },
+         "barcodeInput": {
+             "clearCode": "স্ক্যান করা কোড মুছুন",
+             "clickToOpenCamera": "ক্লিক করুন ক্যামেরা খোলা করতে"
+diff --git a/client/i18n/lang/ca.json b/client/i18n/lang/ca.json
+index 8f36b6c..3f43652 100644
+--- a/client/i18n/lang/ca.json
++++ b/client/i18n/lang/ca.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Pujar arxiu en lloc seu",
+             "clear": "Netejar"
+         },
++        "recordingInput": {
++            "recordAudio": "Grava una nota de veu",
++            "recordVideo": "Grava un vídeo",
++            "stop": "Atura la gravació",
++            "recording": "Gravant",
++            "maxDuration": "Fins a {duration}",
++            "recordAgain": "Torna a gravar",
++            "orUpload": "o puja un fitxer",
++            "remove": "Treu la gravació",
++            "saved": "Gravació afegida",
++            "autoStopped": "S’ha assolit la durada màxima i la gravació s’ha aturat.",
++            "micBlocked": "L’accés al micròfon està bloquejat. Permet-lo a la configuració del navegador o puja un fitxer.",
++            "cameraBlocked": "L’accés a la càmera o al micròfon està bloquejat. Permet-lo a la configuració del navegador o puja un fitxer.",
++            "notSupported": "Aquest navegador no admet la gravació. Puja un fitxer.",
++            "empty": "No s’ha gravat res. Torna-ho a provar.",
++            "tooLarge": "La gravació supera els {count} MB. Grava’n una de més curta o puja un fitxer més petit.",
++            "invalidAudioFile": "Tria un fitxer d’àudio.",
++            "invalidVideoFile": "Tria un fitxer de vídeo."
++        },
+         "barcodeInput": {
+             "clearCode": "Esborra el codi escanejat",
+             "clickToOpenCamera": "Fes clic per obrir la càmera"
+diff --git a/client/i18n/lang/cs.json b/client/i18n/lang/cs.json
+index be2c3bf..807ddb4 100644
+--- a/client/i18n/lang/cs.json
++++ b/client/i18n/lang/cs.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Místo toho nahrát soubor",
+             "clear": "Vymazat"
+         },
++        "recordingInput": {
++            "recordAudio": "Nahrát hlasovou zprávu",
++            "recordVideo": "Nahrát video",
++            "stop": "Zastavit nahrávání",
++            "recording": "Nahrává se",
++            "maxDuration": "Až {duration}",
++            "recordAgain": "Nahrát znovu",
++            "orUpload": "nebo nahrajte soubor",
++            "remove": "Odebrat nahrávku",
++            "saved": "Nahrávka přidána",
++            "autoStopped": "Bylo dosaženo maximální délky, nahrávání se zastavilo.",
++            "micBlocked": "Přístup k mikrofonu je zablokován. Povolte ho v nastavení prohlížeče, nebo nahrajte soubor.",
++            "cameraBlocked": "Přístup ke kameře nebo mikrofonu je zablokován. Povolte ho v nastavení prohlížeče, nebo nahrajte soubor.",
++            "notSupported": "Tento prohlížeč nahrávání nepodporuje. Nahrajte prosím soubor.",
++            "empty": "Nic se nenahrálo. Zkuste to prosím znovu.",
++            "tooLarge": "Nahrávka je větší než {count} MB. Nahrajte kratší nebo vyberte menší soubor.",
++            "invalidAudioFile": "Vyberte prosím zvukový soubor.",
++            "invalidVideoFile": "Vyberte prosím videosoubor."
++        },
+         "barcodeInput": {
+             "clearCode": "Vymazat naskenovaný kód",
+             "clickToOpenCamera": "Klikněte pro otevření kamery"
+diff --git a/client/i18n/lang/de.json b/client/i18n/lang/de.json
+index c7e6690..db3fa7d 100644
+--- a/client/i18n/lang/de.json
++++ b/client/i18n/lang/de.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Stattdessen Datei hochladen",
+             "clear": "Löschen"
+         },
++        "recordingInput": {
++            "recordAudio": "Sprachnachricht aufnehmen",
++            "recordVideo": "Video aufnehmen",
++            "stop": "Aufnahme beenden",
++            "recording": "Aufnahme läuft",
++            "maxDuration": "Bis zu {duration}",
++            "recordAgain": "Erneut aufnehmen",
++            "orUpload": "oder Datei hochladen",
++            "remove": "Aufnahme entfernen",
++            "saved": "Aufnahme hinzugefügt",
++            "autoStopped": "Maximale Länge erreicht, die Aufnahme wurde beendet.",
++            "micBlocked": "Der Zugriff auf das Mikrofon ist blockiert. Erlauben Sie ihn in den Browsereinstellungen oder laden Sie stattdessen eine Datei hoch.",
++            "cameraBlocked": "Der Zugriff auf Kamera oder Mikrofon ist blockiert. Erlauben Sie ihn in den Browsereinstellungen oder laden Sie stattdessen eine Datei hoch.",
++            "notSupported": "Aufnahmen werden in diesem Browser nicht unterstützt. Bitte laden Sie stattdessen eine Datei hoch.",
++            "empty": "Es wurde nichts aufgenommen. Bitte versuchen Sie es erneut.",
++            "tooLarge": "Die Aufnahme ist größer als {count} MB. Nehmen Sie eine kürzere auf oder laden Sie eine kleinere Datei hoch.",
++            "invalidAudioFile": "Bitte wählen Sie eine Audiodatei aus.",
++            "invalidVideoFile": "Bitte wählen Sie eine Videodatei aus."
++        },
+         "barcodeInput": {
+             "clearCode": "Gelesenen Code löschen",
+             "clickToOpenCamera": "Klicken Sie hier, um die Kamera zu öffnen"
+diff --git a/client/i18n/lang/en.json b/client/i18n/lang/en.json
+index 319a14a..f38d89f 100644
+--- a/client/i18n/lang/en.json
++++ b/client/i18n/lang/en.json
+@@ -65,6 +65,25 @@
+             "uploadFileInstead": "Upload file instead",
+             "clear": "Clear"
+         },
++        "recordingInput": {
++            "recordAudio": "Record a voice note",
++            "recordVideo": "Record a video",
++            "stop": "Stop recording",
++            "recording": "Recording",
++            "maxDuration": "Up to {duration}",
++            "recordAgain": "Record again",
++            "orUpload": "or upload a file",
++            "remove": "Remove recording",
++            "saved": "Recording added",
++            "autoStopped": "Maximum length reached, recording stopped.",
++            "micBlocked": "Microphone access is blocked. Allow it in your browser settings, or upload a file instead.",
++            "cameraBlocked": "Camera or microphone access is blocked. Allow it in your browser settings, or upload a file instead.",
++            "notSupported": "Recording isn't supported in this browser. Please upload a file instead.",
++            "empty": "Nothing was recorded. Please try again.",
++            "tooLarge": "The recording is larger than {count}MB. Record a shorter one or upload a smaller file.",
++            "invalidAudioFile": "Please choose an audio file.",
++            "invalidVideoFile": "Please choose a video file."
++        },
+         "barcodeInput": {
+             "clickToOpenCamera": "Click to open a camera",
+             "clearCode": "Clear scanned code"
+diff --git a/client/i18n/lang/es.json b/client/i18n/lang/es.json
+index f172782..1d8ba28 100644
+--- a/client/i18n/lang/es.json
++++ b/client/i18n/lang/es.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Subir un archivo en su lugar",
+             "clear": "Borrar"
+         },
++        "recordingInput": {
++            "recordAudio": "Grabar una nota de voz",
++            "recordVideo": "Grabar un vídeo",
++            "stop": "Detener grabación",
++            "recording": "Grabando",
++            "maxDuration": "Hasta {duration}",
++            "recordAgain": "Grabar de nuevo",
++            "orUpload": "o sube un archivo",
++            "remove": "Quitar grabación",
++            "saved": "Grabación añadida",
++            "autoStopped": "Se alcanzó la duración máxima y la grabación se detuvo.",
++            "micBlocked": "El acceso al micrófono está bloqueado. Permítelo en los ajustes del navegador o sube un archivo.",
++            "cameraBlocked": "El acceso a la cámara o al micrófono está bloqueado. Permítelo en los ajustes del navegador o sube un archivo.",
++            "notSupported": "Este navegador no admite la grabación. Sube un archivo en su lugar.",
++            "empty": "No se grabó nada. Inténtalo de nuevo.",
++            "tooLarge": "La grabación supera los {count} MB. Graba una más corta o sube un archivo más pequeño.",
++            "invalidAudioFile": "Elige un archivo de audio.",
++            "invalidVideoFile": "Elige un archivo de vídeo."
++        },
+         "barcodeInput": {
+             "clearCode": "Borrar el código escaneado",
+             "clickToOpenCamera": "Haga clic para abrir la cámara"
+diff --git a/client/i18n/lang/eu.json b/client/i18n/lang/eu.json
+index 782feb0..d4f731a 100644
+--- a/client/i18n/lang/eu.json
++++ b/client/i18n/lang/eu.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Kargatu fitxategia ordez",
+             "clear": "Garbitu"
+         },
++        "recordingInput": {
++            "recordAudio": "Grabatu ahots-oharra",
++            "recordVideo": "Grabatu bideoa",
++            "stop": "Gelditu grabazioa",
++            "recording": "Grabatzen",
++            "maxDuration": "{duration} arte",
++            "recordAgain": "Grabatu berriro",
++            "orUpload": "edo igo fitxategi bat",
++            "remove": "Kendu grabazioa",
++            "saved": "Grabazioa gehitu da",
++            "autoStopped": "Gehieneko iraupena lortu da, grabazioa gelditu da.",
++            "micBlocked": "Mikrofonorako sarbidea blokeatuta dago. Baimendu nabigatzailearen ezarpenetan, edo igo fitxategi bat.",
++            "cameraBlocked": "Kamerarako edo mikrofonorako sarbidea blokeatuta dago. Baimendu nabigatzailearen ezarpenetan, edo igo fitxategi bat.",
++            "notSupported": "Nabigatzaile honek ez du grabazioa onartzen. Igo fitxategi bat.",
++            "empty": "Ez da ezer grabatu. Saiatu berriro.",
++            "tooLarge": "Grabazioa {count} MB baino handiagoa da. Grabatu laburragoa edo igo fitxategi txikiagoa.",
++            "invalidAudioFile": "Aukeratu audio-fitxategi bat.",
++            "invalidVideoFile": "Aukeratu bideo-fitxategi bat."
++        },
+         "barcodeInput": {
+             "clearCode": "Ezabatu eskaneatutako kodea",
+             "clickToOpenCamera": "Egin klik kamera irekitzeko"
+diff --git a/client/i18n/lang/fr.json b/client/i18n/lang/fr.json
+index 67c9229..1f71aa5 100644
+--- a/client/i18n/lang/fr.json
++++ b/client/i18n/lang/fr.json
+@@ -65,6 +65,25 @@
+             "uploadFileInstead": "Uploader un fichier à la place",
+             "clear": "Effacer"
+         },
++        "recordingInput": {
++            "recordAudio": "Enregistrer une note vocale",
++            "recordVideo": "Enregistrer une vidéo",
++            "stop": "Arrêter l’enregistrement",
++            "recording": "Enregistrement en cours",
++            "maxDuration": "Jusqu’à {duration}",
++            "recordAgain": "Réenregistrer",
++            "orUpload": "ou téléversez un fichier",
++            "remove": "Retirer l’enregistrement",
++            "saved": "Enregistrement ajouté",
++            "autoStopped": "Durée maximale atteinte, l’enregistrement s’est arrêté.",
++            "micBlocked": "L’accès au microphone est bloqué. Autorisez-le dans les paramètres du navigateur ou téléversez un fichier.",
++            "cameraBlocked": "L’accès à la caméra ou au microphone est bloqué. Autorisez-le dans les paramètres du navigateur ou téléversez un fichier.",
++            "notSupported": "L’enregistrement n’est pas pris en charge par ce navigateur. Veuillez téléverser un fichier.",
++            "empty": "Rien n’a été enregistré. Veuillez réessayer.",
++            "tooLarge": "L’enregistrement dépasse {count} Mo. Faites-en un plus court ou téléversez un fichier plus petit.",
++            "invalidAudioFile": "Veuillez choisir un fichier audio.",
++            "invalidVideoFile": "Veuillez choisir un fichier vidéo."
++        },
+         "barcodeInput": {
+             "clickToOpenCamera": "Cliquez pour ouvrir la caméra",
+             "clearCode": "Effacer le code scanné"
+diff --git a/client/i18n/lang/gl.json b/client/i18n/lang/gl.json
+index 7b057d4..33cd6cf 100644
+--- a/client/i18n/lang/gl.json
++++ b/client/i18n/lang/gl.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Subir arquivo no seu lugar",
+             "clear": "Limpar"
+         },
++        "recordingInput": {
++            "recordAudio": "Gravar unha nota de voz",
++            "recordVideo": "Gravar un vídeo",
++            "stop": "Deter a gravación",
++            "recording": "Gravando",
++            "maxDuration": "Ata {duration}",
++            "recordAgain": "Gravar de novo",
++            "orUpload": "ou carga un ficheiro",
++            "remove": "Retirar a gravación",
++            "saved": "Gravación engadida",
++            "autoStopped": "Alcanzouse a duración máxima e a gravación detívose.",
++            "micBlocked": "O acceso ao micrófono está bloqueado. Permíteo na configuración do navegador ou carga un ficheiro.",
++            "cameraBlocked": "O acceso á cámara ou ao micrófono está bloqueado. Permíteo na configuración do navegador ou carga un ficheiro.",
++            "notSupported": "Este navegador non admite a gravación. Carga un ficheiro.",
++            "empty": "Non se gravou nada. Téntao de novo.",
++            "tooLarge": "A gravación supera os {count} MB. Grava unha máis curta ou carga un ficheiro máis pequeno.",
++            "invalidAudioFile": "Escolle un ficheiro de audio.",
++            "invalidVideoFile": "Escolle un ficheiro de vídeo."
++        },
+         "barcodeInput": {
+             "clearCode": "Borrar o código escaneado",
+             "clickToOpenCamera": "Fai clic para abrir a cámara"
+diff --git a/client/i18n/lang/hi.json b/client/i18n/lang/hi.json
+index 3695e78..ed98a96 100644
+--- a/client/i18n/lang/hi.json
++++ b/client/i18n/lang/hi.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "इसके बजाय फ़ाइल अपलोड करें",
+             "clear": "साफ़ करें"
+         },
++        "recordingInput": {
++            "recordAudio": "वॉइस नोट रिकॉर्ड करें",
++            "recordVideo": "वीडियो रिकॉर्ड करें",
++            "stop": "रिकॉर्डिंग रोकें",
++            "recording": "रिकॉर्डिंग हो रही है",
++            "maxDuration": "अधिकतम {duration}",
++            "recordAgain": "फिर से रिकॉर्ड करें",
++            "orUpload": "या फ़ाइल अपलोड करें",
++            "remove": "रिकॉर्डिंग हटाएँ",
++            "saved": "रिकॉर्डिंग जोड़ी गई",
++            "autoStopped": "अधिकतम अवधि पूरी हो गई, रिकॉर्डिंग रुक गई।",
++            "micBlocked": "माइक्रोफ़ोन की अनुमति रोकी गई है। अपने ब्राउज़र की सेटिंग में अनुमति दें, या इसके बजाय फ़ाइल अपलोड करें।",
++            "cameraBlocked": "कैमरा या माइक्रोफ़ोन की अनुमति रोकी गई है। अपने ब्राउज़र की सेटिंग में अनुमति दें, या इसके बजाय फ़ाइल अपलोड करें।",
++            "notSupported": "इस ब्राउज़र में रिकॉर्डिंग समर्थित नहीं है। कृपया इसके बजाय फ़ाइल अपलोड करें।",
++            "empty": "कुछ भी रिकॉर्ड नहीं हुआ। कृपया फिर से कोशिश करें।",
++            "tooLarge": "रिकॉर्डिंग {count}MB से बड़ी है। छोटी रिकॉर्डिंग करें या छोटी फ़ाइल अपलोड करें।",
++            "invalidAudioFile": "कृपया ऑडियो फ़ाइल चुनें।",
++            "invalidVideoFile": "कृपया वीडियो फ़ाइल चुनें।"
++        },
+         "barcodeInput": {
+             "clearCode": "स्कैन किया गया कोड हटाएँ",
+             "clickToOpenCamera": "क्लिक करें कैमरा खोलने के लिए"
+diff --git a/client/i18n/lang/hu.json b/client/i18n/lang/hu.json
+index 59401d4..47c2464 100644
+--- a/client/i18n/lang/hu.json
++++ b/client/i18n/lang/hu.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Fájl feltöltése helyette",
+             "clear": "Törlés"
+         },
++        "recordingInput": {
++            "recordAudio": "Hangüzenet rögzítése",
++            "recordVideo": "Videó rögzítése",
++            "stop": "Felvétel leállítása",
++            "recording": "Felvétel folyamatban",
++            "maxDuration": "Legfeljebb {duration}",
++            "recordAgain": "Új felvétel",
++            "orUpload": "vagy tölts fel egy fájlt",
++            "remove": "Felvétel eltávolítása",
++            "saved": "Felvétel hozzáadva",
++            "autoStopped": "Elérted a maximális hosszt, a felvétel leállt.",
++            "micBlocked": "A mikrofonhoz való hozzáférés le van tiltva. Engedélyezd a böngésző beállításaiban, vagy tölts fel egy fájlt.",
++            "cameraBlocked": "A kamerához vagy a mikrofonhoz való hozzáférés le van tiltva. Engedélyezd a böngésző beállításaiban, vagy tölts fel egy fájlt.",
++            "notSupported": "Ez a böngésző nem támogatja a felvételt. Kérjük, tölts fel egy fájlt.",
++            "empty": "Nem készült felvétel. Kérjük, próbáld újra.",
++            "tooLarge": "A felvétel nagyobb, mint {count} MB. Készíts rövidebbet, vagy tölts fel kisebb fájlt.",
++            "invalidAudioFile": "Kérjük, válassz egy hangfájlt.",
++            "invalidVideoFile": "Kérjük, válassz egy videófájlt."
++        },
+         "barcodeInput": {
+             "clearCode": "Beolvasott kód törlése",
+             "clickToOpenCamera": "Kattints a kamera megnyitásához"
+diff --git a/client/i18n/lang/it.json b/client/i18n/lang/it.json
+index 708ad38..34a8a04 100644
+--- a/client/i18n/lang/it.json
++++ b/client/i18n/lang/it.json
+@@ -82,6 +82,25 @@
+       "uploadFileInstead": "Carica invece un file",
+       "clear": "Cancella"
+     },
++    "recordingInput": {
++      "recordAudio": "Registra un messaggio vocale",
++      "recordVideo": "Registra un video",
++      "stop": "Interrompi la registrazione",
++      "recording": "Registrazione in corso",
++      "maxDuration": "Fino a {duration}",
++      "recordAgain": "Registra di nuovo",
++      "orUpload": "oppure carica un file",
++      "remove": "Rimuovi la registrazione",
++      "saved": "Registrazione aggiunta",
++      "autoStopped": "Durata massima raggiunta, registrazione interrotta.",
++      "micBlocked": "L’accesso al microfono è bloccato. Consentilo nelle impostazioni del browser oppure carica un file.",
++      "cameraBlocked": "L’accesso alla fotocamera o al microfono è bloccato. Consentilo nelle impostazioni del browser oppure carica un file.",
++      "notSupported": "La registrazione non è supportata da questo browser. Carica invece un file.",
++      "empty": "Non è stato registrato nulla. Riprova.",
++      "tooLarge": "La registrazione supera i {count} MB. Registrane una più breve o carica un file più piccolo.",
++      "invalidAudioFile": "Scegli un file audio.",
++      "invalidVideoFile": "Scegli un file video."
++    },
+     "barcodeInput": {
+       "clearCode": "Cancella il codice scansionato",
+       "clickToOpenCamera": "Clicca per aprire la fotocamera"
+diff --git a/client/i18n/lang/ja.json b/client/i18n/lang/ja.json
+index e0be084..8e11bbf 100644
+--- a/client/i18n/lang/ja.json
++++ b/client/i18n/lang/ja.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "代わりにファイルをアップロード",
+             "clear": "クリア"
+         },
++        "recordingInput": {
++            "recordAudio": "ボイスメモを録音",
++            "recordVideo": "動画を録画",
++            "stop": "録音を停止",
++            "recording": "録音中",
++            "maxDuration": "最長 {duration}",
++            "recordAgain": "もう一度録音",
++            "orUpload": "またはファイルをアップロード",
++            "remove": "録音を削除",
++            "saved": "録音を追加しました",
++            "autoStopped": "最大の長さに達したため、録音を停止しました。",
++            "micBlocked": "マイクへのアクセスがブロックされています。ブラウザの設定で許可するか、ファイルをアップロードしてください。",
++            "cameraBlocked": "カメラまたはマイクへのアクセスがブロックされています。ブラウザの設定で許可するか、ファイルをアップロードしてください。",
++            "notSupported": "このブラウザは録音に対応していません。代わりにファイルをアップロードしてください。",
++            "empty": "何も録音されませんでした。もう一度お試しください。",
++            "tooLarge": "録音が {count}MB を超えています。短く録音するか、小さいファイルをアップロードしてください。",
++            "invalidAudioFile": "音声ファイルを選択してください。",
++            "invalidVideoFile": "動画ファイルを選択してください。"
++        },
+         "barcodeInput": {
+             "clearCode": "読み取ったコードを消去",
+             "clickToOpenCamera": "クリックしてカメラを開く"
+diff --git a/client/i18n/lang/jv.json b/client/i18n/lang/jv.json
+index eafb6d8..21c2635 100644
+--- a/client/i18n/lang/jv.json
++++ b/client/i18n/lang/jv.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Unggah berkas ing panggone",
+             "clear": "Resiki"
+         },
++        "recordingInput": {
++            "recordAudio": "Rekam cathetan swara",
++            "recordVideo": "Rekam video",
++            "stop": "Mungkasi rekaman",
++            "recording": "Lagi ngrekam",
++            "maxDuration": "Nganti {duration}",
++            "recordAgain": "Rekam maneh",
++            "orUpload": "utawa unggah berkas",
++            "remove": "Copot rekaman",
++            "saved": "Rekaman ditambahake",
++            "autoStopped": "Dawa maksimal wis kecandhak, rekaman mandheg.",
++            "micBlocked": "Akses mikropon diblokir. Wenehi idin ing setelan browser, utawa unggah berkas.",
++            "cameraBlocked": "Akses kamera utawa mikropon diblokir. Wenehi idin ing setelan browser, utawa unggah berkas.",
++            "notSupported": "Rekaman ora didukung ing browser iki. Mangga unggah berkas.",
++            "empty": "Ora ana sing direkam. Mangga coba maneh.",
++            "tooLarge": "Rekaman luwih gedhe tinimbang {count}MB. Rekam sing luwih cendhak utawa unggah berkas sing luwih cilik.",
++            "invalidAudioFile": "Mangga pilih berkas audio.",
++            "invalidVideoFile": "Mangga pilih berkas video."
++        },
+         "barcodeInput": {
+             "clearCode": "Busak kode sing dipindai",
+             "clickToOpenCamera": "Klik kanggo nggawe kamera"
+diff --git a/client/i18n/lang/ko.json b/client/i18n/lang/ko.json
+index 00b487e..ccd1985 100644
+--- a/client/i18n/lang/ko.json
++++ b/client/i18n/lang/ko.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "대신 파일 업로드",
+             "clear": "지우기"
+         },
++        "recordingInput": {
++            "recordAudio": "음성 메모 녹음",
++            "recordVideo": "동영상 녹화",
++            "stop": "녹음 중지",
++            "recording": "녹음 중",
++            "maxDuration": "최대 {duration}",
++            "recordAgain": "다시 녹음",
++            "orUpload": "또는 파일 업로드",
++            "remove": "녹음 삭제",
++            "saved": "녹음이 추가되었습니다",
++            "autoStopped": "최대 길이에 도달하여 녹음이 중지되었습니다.",
++            "micBlocked": "마이크 접근이 차단되어 있습니다. 브라우저 설정에서 허용하거나 파일을 업로드해 주세요.",
++            "cameraBlocked": "카메라 또는 마이크 접근이 차단되어 있습니다. 브라우저 설정에서 허용하거나 파일을 업로드해 주세요.",
++            "notSupported": "이 브라우저에서는 녹음이 지원되지 않습니다. 대신 파일을 업로드해 주세요.",
++            "empty": "녹음된 내용이 없습니다. 다시 시도해 주세요.",
++            "tooLarge": "녹음이 {count}MB보다 큽니다. 더 짧게 녹음하거나 더 작은 파일을 업로드해 주세요.",
++            "invalidAudioFile": "오디오 파일을 선택해 주세요.",
++            "invalidVideoFile": "동영상 파일을 선택해 주세요."
++        },
+         "barcodeInput": {
+             "clearCode": "스캔한 코드 지우기",
+             "clickToOpenCamera": "클릭하여 카메라 열기"
+diff --git a/client/i18n/lang/mr.json b/client/i18n/lang/mr.json
+index 491a213..8bc8cce 100644
+--- a/client/i18n/lang/mr.json
++++ b/client/i18n/lang/mr.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "त्याऐवजी फाइल अपलोड करा",
+             "clear": "साफ करा"
+         },
++        "recordingInput": {
++            "recordAudio": "व्हॉइस नोट रेकॉर्ड करा",
++            "recordVideo": "व्हिडिओ रेकॉर्ड करा",
++            "stop": "रेकॉर्डिंग थांबवा",
++            "recording": "रेकॉर्डिंग सुरू आहे",
++            "maxDuration": "कमाल {duration}",
++            "recordAgain": "पुन्हा रेकॉर्ड करा",
++            "orUpload": "किंवा फाइल अपलोड करा",
++            "remove": "रेकॉर्डिंग काढा",
++            "saved": "रेकॉर्डिंग जोडले",
++            "autoStopped": "कमाल कालावधी गाठला, रेकॉर्डिंग थांबले.",
++            "micBlocked": "मायक्रोफोनचा प्रवेश ब्लॉक केला आहे. ब्राउझरच्या सेटिंग्जमध्ये परवानगी द्या, किंवा त्याऐवजी फाइल अपलोड करा.",
++            "cameraBlocked": "कॅमेरा किंवा मायक्रोफोनचा प्रवेश ब्लॉक केला आहे. ब्राउझरच्या सेटिंग्जमध्ये परवानगी द्या, किंवा त्याऐवजी फाइल अपलोड करा.",
++            "notSupported": "या ब्राउझरमध्ये रेकॉर्डिंग समर्थित नाही. कृपया त्याऐवजी फाइल अपलोड करा.",
++            "empty": "काहीही रेकॉर्ड झाले नाही. कृपया पुन्हा प्रयत्न करा.",
++            "tooLarge": "रेकॉर्डिंग {count}MB पेक्षा मोठे आहे. लहान रेकॉर्डिंग करा किंवा लहान फाइल अपलोड करा.",
++            "invalidAudioFile": "कृपया ऑडिओ फाइल निवडा.",
++            "invalidVideoFile": "कृपया व्हिडिओ फाइल निवडा."
++        },
+         "barcodeInput": {
+             "clearCode": "स्कॅन केलेला कोड काढा",
+             "clickToOpenCamera": "क्लिक करा कैमरा खोलण्यासाठी"
+diff --git a/client/i18n/lang/nl.json b/client/i18n/lang/nl.json
+index 6e02349..d0a653b 100644
+--- a/client/i18n/lang/nl.json
++++ b/client/i18n/lang/nl.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Upload in plaats daarvan een bestand",
+             "clear": "Wissen"
+         },
++        "recordingInput": {
++            "recordAudio": "Spraakbericht opnemen",
++            "recordVideo": "Video opnemen",
++            "stop": "Opname stoppen",
++            "recording": "Opnemen",
++            "maxDuration": "Maximaal {duration}",
++            "recordAgain": "Opnieuw opnemen",
++            "orUpload": "of upload een bestand",
++            "remove": "Opname verwijderen",
++            "saved": "Opname toegevoegd",
++            "autoStopped": "Maximale lengte bereikt, de opname is gestopt.",
++            "micBlocked": "Toegang tot de microfoon is geblokkeerd. Sta dit toe in de browserinstellingen, of upload in plaats daarvan een bestand.",
++            "cameraBlocked": "Toegang tot de camera of microfoon is geblokkeerd. Sta dit toe in de browserinstellingen, of upload in plaats daarvan een bestand.",
++            "notSupported": "Opnemen wordt in deze browser niet ondersteund. Upload in plaats daarvan een bestand.",
++            "empty": "Er is niets opgenomen. Probeer het opnieuw.",
++            "tooLarge": "De opname is groter dan {count} MB. Neem een kortere op of upload een kleiner bestand.",
++            "invalidAudioFile": "Kies een audiobestand.",
++            "invalidVideoFile": "Kies een videobestand."
++        },
+         "barcodeInput": {
+             "clearCode": "Gescande code wissen",
+             "clickToOpenCamera": "Klik om een camera te openen"
+diff --git a/client/i18n/lang/pa.json b/client/i18n/lang/pa.json
+index e99d71d..eb0eda5 100644
+--- a/client/i18n/lang/pa.json
++++ b/client/i18n/lang/pa.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "ਇਸ ਦੀ ਬਜਾਏ ਫਾਈਲ ਅਪਲੋਡ ਕਰੋ",
+             "clear": "ਸਾਫ਼ ਕਰੋ"
+         },
++        "recordingInput": {
++            "recordAudio": "ਵੌਇਸ ਨੋਟ ਰਿਕਾਰਡ ਕਰੋ",
++            "recordVideo": "ਵੀਡੀਓ ਰਿਕਾਰਡ ਕਰੋ",
++            "stop": "ਰਿਕਾਰਡਿੰਗ ਬੰਦ ਕਰੋ",
++            "recording": "ਰਿਕਾਰਡਿੰਗ ਹੋ ਰਹੀ ਹੈ",
++            "maxDuration": "ਵੱਧ ਤੋਂ ਵੱਧ {duration}",
++            "recordAgain": "ਦੁਬਾਰਾ ਰਿਕਾਰਡ ਕਰੋ",
++            "orUpload": "ਜਾਂ ਫ਼ਾਈਲ ਅੱਪਲੋਡ ਕਰੋ",
++            "remove": "ਰਿਕਾਰਡਿੰਗ ਹਟਾਓ",
++            "saved": "ਰਿਕਾਰਡਿੰਗ ਜੋੜੀ ਗਈ",
++            "autoStopped": "ਵੱਧ ਤੋਂ ਵੱਧ ਲੰਬਾਈ ਪੂਰੀ ਹੋ ਗਈ, ਰਿਕਾਰਡਿੰਗ ਬੰਦ ਹੋ ਗਈ।",
++            "micBlocked": "ਮਾਈਕ੍ਰੋਫ਼ੋਨ ਦੀ ਪਹੁੰਚ ਬਲੌਕ ਹੈ। ਆਪਣੇ ਬ੍ਰਾਊਜ਼ਰ ਦੀਆਂ ਸੈਟਿੰਗਾਂ ਵਿੱਚ ਇਜਾਜ਼ਤ ਦਿਓ, ਜਾਂ ਇਸ ਦੀ ਬਜਾਏ ਫ਼ਾਈਲ ਅੱਪਲੋਡ ਕਰੋ।",
++            "cameraBlocked": "ਕੈਮਰੇ ਜਾਂ ਮਾਈਕ੍ਰੋਫ਼ੋਨ ਦੀ ਪਹੁੰਚ ਬਲੌਕ ਹੈ। ਆਪਣੇ ਬ੍ਰਾਊਜ਼ਰ ਦੀਆਂ ਸੈਟਿੰਗਾਂ ਵਿੱਚ ਇਜਾਜ਼ਤ ਦਿਓ, ਜਾਂ ਇਸ ਦੀ ਬਜਾਏ ਫ਼ਾਈਲ ਅੱਪਲੋਡ ਕਰੋ।",
++            "notSupported": "ਇਸ ਬ੍ਰਾਊਜ਼ਰ ਵਿੱਚ ਰਿਕਾਰਡਿੰਗ ਸਮਰਥਿਤ ਨਹੀਂ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਇਸ ਦੀ ਬਜਾਏ ਫ਼ਾਈਲ ਅੱਪਲੋਡ ਕਰੋ।",
++            "empty": "ਕੁਝ ਵੀ ਰਿਕਾਰਡ ਨਹੀਂ ਹੋਇਆ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
++            "tooLarge": "ਰਿਕਾਰਡਿੰਗ {count}MB ਤੋਂ ਵੱਡੀ ਹੈ। ਛੋਟੀ ਰਿਕਾਰਡਿੰਗ ਕਰੋ ਜਾਂ ਛੋਟੀ ਫ਼ਾਈਲ ਅੱਪਲੋਡ ਕਰੋ।",
++            "invalidAudioFile": "ਕਿਰਪਾ ਕਰਕੇ ਆਡੀਓ ਫ਼ਾਈਲ ਚੁਣੋ।",
++            "invalidVideoFile": "ਕਿਰਪਾ ਕਰਕੇ ਵੀਡੀਓ ਫ਼ਾਈਲ ਚੁਣੋ।"
++        },
+         "barcodeInput": {
+             "clearCode": "ਸਕੈਨ ਕੀਤਾ ਕੋਡ ਹਟਾਓ",
+             "clickToOpenCamera": "ਕਲਿੱਕ ਕਰੋ ਕੈਮਰਾ ਖੋਲਣ ਲਈ"
+diff --git a/client/i18n/lang/pl.json b/client/i18n/lang/pl.json
+index feaa74e..8202eb1 100644
+--- a/client/i18n/lang/pl.json
++++ b/client/i18n/lang/pl.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Zamiast tego prześlij plik",
+             "clear": "Wyczyść"
+         },
++        "recordingInput": {
++            "recordAudio": "Nagraj wiadomość głosową",
++            "recordVideo": "Nagraj wideo",
++            "stop": "Zatrzymaj nagrywanie",
++            "recording": "Nagrywanie",
++            "maxDuration": "Do {duration}",
++            "recordAgain": "Nagraj ponownie",
++            "orUpload": "lub prześlij plik",
++            "remove": "Usuń nagranie",
++            "saved": "Dodano nagranie",
++            "autoStopped": "Osiągnięto maksymalną długość, nagrywanie zatrzymano.",
++            "micBlocked": "Dostęp do mikrofonu jest zablokowany. Zezwól na niego w ustawieniach przeglądarki lub prześlij plik.",
++            "cameraBlocked": "Dostęp do kamery lub mikrofonu jest zablokowany. Zezwól na niego w ustawieniach przeglądarki lub prześlij plik.",
++            "notSupported": "Ta przeglądarka nie obsługuje nagrywania. Prześlij plik.",
++            "empty": "Nic nie nagrano. Spróbuj ponownie.",
++            "tooLarge": "Nagranie jest większe niż {count} MB. Nagraj krótsze lub prześlij mniejszy plik.",
++            "invalidAudioFile": "Wybierz plik audio.",
++            "invalidVideoFile": "Wybierz plik wideo."
++        },
+         "barcodeInput": {
+             "clearCode": "Wyczyść zeskanowany kod",
+             "clickToOpenCamera": "Kliknij, aby otworzyć kamerę"
+diff --git a/client/i18n/lang/pt.json b/client/i18n/lang/pt.json
+index 195e04a..a981c04 100644
+--- a/client/i18n/lang/pt.json
++++ b/client/i18n/lang/pt.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Fazer upload de arquivo em vez disso",
+             "clear": "Limpar"
+         },
++        "recordingInput": {
++            "recordAudio": "Gravar uma nota de voz",
++            "recordVideo": "Gravar um vídeo",
++            "stop": "Parar gravação",
++            "recording": "Gravando",
++            "maxDuration": "Até {duration}",
++            "recordAgain": "Gravar novamente",
++            "orUpload": "ou envie um arquivo",
++            "remove": "Remover gravação",
++            "saved": "Gravação adicionada",
++            "autoStopped": "Duração máxima atingida, a gravação foi interrompida.",
++            "micBlocked": "O acesso ao microfone está bloqueado. Permita-o nas configurações do navegador ou envie um arquivo.",
++            "cameraBlocked": "O acesso à câmera ou ao microfone está bloqueado. Permita-o nas configurações do navegador ou envie um arquivo.",
++            "notSupported": "A gravação não é compatível com este navegador. Envie um arquivo.",
++            "empty": "Nada foi gravado. Tente novamente.",
++            "tooLarge": "A gravação é maior que {count} MB. Grave uma mais curta ou envie um arquivo menor.",
++            "invalidAudioFile": "Escolha um arquivo de áudio.",
++            "invalidVideoFile": "Escolha um arquivo de vídeo."
++        },
+         "barcodeInput": {
+             "clearCode": "Limpar o código escaneado",
+             "clickToOpenCamera": "Clique para abrir a câmera"
+diff --git a/client/i18n/lang/ru.json b/client/i18n/lang/ru.json
+index 8fb27ba..711174d 100644
+--- a/client/i18n/lang/ru.json
++++ b/client/i18n/lang/ru.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Вместо этого загрузить файл",
+             "clear": "Очистить"
+         },
++        "recordingInput": {
++            "recordAudio": "Записать голосовое сообщение",
++            "recordVideo": "Записать видео",
++            "stop": "Остановить запись",
++            "recording": "Идёт запись",
++            "maxDuration": "До {duration}",
++            "recordAgain": "Записать снова",
++            "orUpload": "или загрузите файл",
++            "remove": "Удалить запись",
++            "saved": "Запись добавлена",
++            "autoStopped": "Достигнута максимальная длительность, запись остановлена.",
++            "micBlocked": "Доступ к микрофону заблокирован. Разрешите его в настройках браузера или загрузите файл.",
++            "cameraBlocked": "Доступ к камере или микрофону заблокирован. Разрешите его в настройках браузера или загрузите файл.",
++            "notSupported": "Этот браузер не поддерживает запись. Пожалуйста, загрузите файл.",
++            "empty": "Ничего не записано. Пожалуйста, попробуйте ещё раз.",
++            "tooLarge": "Запись больше {count} МБ. Запишите более короткую или загрузите файл меньшего размера.",
++            "invalidAudioFile": "Пожалуйста, выберите аудиофайл.",
++            "invalidVideoFile": "Пожалуйста, выберите видеофайл."
++        },
+         "barcodeInput": {
+             "clearCode": "Очистить отсканированный код",
+             "clickToOpenCamera": "Нажмите, чтобы открыть камеру"
+diff --git a/client/i18n/lang/sk.json b/client/i18n/lang/sk.json
+index 9ce4cbb..2c19ef7 100644
+--- a/client/i18n/lang/sk.json
++++ b/client/i18n/lang/sk.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Namiesto toho nahrať súbor",
+             "clear": "Vymazať"
+         },
++        "recordingInput": {
++            "recordAudio": "Nahrať hlasovú správu",
++            "recordVideo": "Nahrať video",
++            "stop": "Zastaviť nahrávanie",
++            "recording": "Nahráva sa",
++            "maxDuration": "Až {duration}",
++            "recordAgain": "Nahrať znova",
++            "orUpload": "alebo nahrajte súbor",
++            "remove": "Odstrániť nahrávku",
++            "saved": "Nahrávka pridaná",
++            "autoStopped": "Bola dosiahnutá maximálna dĺžka, nahrávanie sa zastavilo.",
++            "micBlocked": "Prístup k mikrofónu je zablokovaný. Povoľte ho v nastaveniach prehliadača alebo nahrajte súbor.",
++            "cameraBlocked": "Prístup ku kamere alebo mikrofónu je zablokovaný. Povoľte ho v nastaveniach prehliadača alebo nahrajte súbor.",
++            "notSupported": "Tento prehliadač nahrávanie nepodporuje. Nahrajte prosím súbor.",
++            "empty": "Nič sa nenahralo. Skúste to prosím znova.",
++            "tooLarge": "Nahrávka je väčšia ako {count} MB. Nahrajte kratšiu alebo vyberte menší súbor.",
++            "invalidAudioFile": "Vyberte prosím zvukový súbor.",
++            "invalidVideoFile": "Vyberte prosím videosúbor."
++        },
+         "barcodeInput": {
+             "clearCode": "Vymazať naskenovaný kód",
+             "clickToOpenCamera": "Kliknite pre otvorenie kamery"
+diff --git a/client/i18n/lang/sr.json b/client/i18n/lang/sr.json
+index d3e5a20..0204636 100644
+--- a/client/i18n/lang/sr.json
++++ b/client/i18n/lang/sr.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Otpremi fajl umesto toga",
+             "clear": "Obriši"
+         },
++        "recordingInput": {
++            "recordAudio": "Snimi glasovnu poruku",
++            "recordVideo": "Snimi video",
++            "stop": "Zaustavi snimanje",
++            "recording": "Snimanje",
++            "maxDuration": "Do {duration}",
++            "recordAgain": "Snimi ponovo",
++            "orUpload": "ili otpremi datoteku",
++            "remove": "Ukloni snimak",
++            "saved": "Snimak je dodat",
++            "autoStopped": "Dostignuta je maksimalna dužina, snimanje je zaustavljeno.",
++            "micBlocked": "Pristup mikrofonu je blokiran. Dozvolite ga u podešavanjima pregledača ili otpremite datoteku.",
++            "cameraBlocked": "Pristup kameri ili mikrofonu je blokiran. Dozvolite ga u podešavanjima pregledača ili otpremite datoteku.",
++            "notSupported": "Snimanje nije podržano u ovom pregledaču. Otpremite datoteku.",
++            "empty": "Ništa nije snimljeno. Pokušajte ponovo.",
++            "tooLarge": "Snimak je veći od {count} MB. Snimite kraći ili otpremite manju datoteku.",
++            "invalidAudioFile": "Izaberite audio datoteku.",
++            "invalidVideoFile": "Izaberite video datoteku."
++        },
+         "barcodeInput": {
+             "clearCode": "Obriši skenirani kod",
+             "clickToOpenCamera": "Kliknite da otvorite kameru"
+diff --git a/client/i18n/lang/sv.json b/client/i18n/lang/sv.json
+index 722ce45..0f1e6ce 100644
+--- a/client/i18n/lang/sv.json
++++ b/client/i18n/lang/sv.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Ladda upp fil istället",
+             "clear": "Rensa"
+         },
++        "recordingInput": {
++            "recordAudio": "Spela in ett röstmeddelande",
++            "recordVideo": "Spela in en video",
++            "stop": "Stoppa inspelningen",
++            "recording": "Spelar in",
++            "maxDuration": "Upp till {duration}",
++            "recordAgain": "Spela in igen",
++            "orUpload": "eller ladda upp en fil",
++            "remove": "Ta bort inspelningen",
++            "saved": "Inspelning tillagd",
++            "autoStopped": "Maximal längd uppnåddes och inspelningen stoppades.",
++            "micBlocked": "Åtkomst till mikrofonen är blockerad. Tillåt den i webbläsarens inställningar eller ladda upp en fil i stället.",
++            "cameraBlocked": "Åtkomst till kameran eller mikrofonen är blockerad. Tillåt den i webbläsarens inställningar eller ladda upp en fil i stället.",
++            "notSupported": "Inspelning stöds inte i den här webbläsaren. Ladda upp en fil i stället.",
++            "empty": "Ingenting spelades in. Försök igen.",
++            "tooLarge": "Inspelningen är större än {count} MB. Spela in en kortare eller ladda upp en mindre fil.",
++            "invalidAudioFile": "Välj en ljudfil.",
++            "invalidVideoFile": "Välj en videofil."
++        },
+         "barcodeInput": {
+             "clearCode": "Rensa den skannade koden",
+             "clickToOpenCamera": "Klicka för att öppna kameran"
+diff --git a/client/i18n/lang/ta.json b/client/i18n/lang/ta.json
+index c446c75..27c5a34 100644
+--- a/client/i18n/lang/ta.json
++++ b/client/i18n/lang/ta.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "அதற்கு பதிலாக கோப்பைப் பதிவேற்றவும்",
+             "clear": "அழி"
+         },
++        "recordingInput": {
++            "recordAudio": "குரல் குறிப்பைப் பதிவுசெய்",
++            "recordVideo": "வீடியோவைப் பதிவுசெய்",
++            "stop": "பதிவை நிறுத்து",
++            "recording": "பதிவாகிறது",
++            "maxDuration": "அதிகபட்சம் {duration}",
++            "recordAgain": "மீண்டும் பதிவுசெய்",
++            "orUpload": "அல்லது கோப்பைப் பதிவேற்று",
++            "remove": "பதிவை அகற்று",
++            "saved": "பதிவு சேர்க்கப்பட்டது",
++            "autoStopped": "அதிகபட்ச நீளம் எட்டப்பட்டது, பதிவு நிறுத்தப்பட்டது.",
++            "micBlocked": "மைக்ரோஃபோன் அணுகல் தடுக்கப்பட்டுள்ளது. உலாவி அமைப்புகளில் அனுமதிக்கவும், அல்லது அதற்கு பதிலாக கோப்பைப் பதிவேற்றவும்.",
++            "cameraBlocked": "கேமரா அல்லது மைக்ரோஃபோன் அணுகல் தடுக்கப்பட்டுள்ளது. உலாவி அமைப்புகளில் அனுமதிக்கவும், அல்லது அதற்கு பதிலாக கோப்பைப் பதிவேற்றவும்.",
++            "notSupported": "இந்த உலாவியில் பதிவுசெய்தல் ஆதரிக்கப்படவில்லை. அதற்கு பதிலாக கோப்பைப் பதிவேற்றவும்.",
++            "empty": "எதுவும் பதிவாகவில்லை. மீண்டும் முயலவும்.",
++            "tooLarge": "பதிவு {count}MB ஐ விடப் பெரியது. சிறியதைப் பதிவுசெய்யவும் அல்லது சிறிய கோப்பைப் பதிவேற்றவும்.",
++            "invalidAudioFile": "ஆடியோ கோப்பைத் தேர்ந்தெடுக்கவும்.",
++            "invalidVideoFile": "வீடியோ கோப்பைத் தேர்ந்தெடுக்கவும்."
++        },
+         "barcodeInput": {
+             "clearCode": "ஸ்கேன் செய்த குறியீட்டை அழிக்கவும்",
+             "clickToOpenCamera": "கிளிக் செய்யவும் கேமரா திறக்கவும்"
+diff --git a/client/i18n/lang/te.json b/client/i18n/lang/te.json
+index 80c7427..008ede5 100644
+--- a/client/i18n/lang/te.json
++++ b/client/i18n/lang/te.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "బదులుగా ఫైల్‌ను అప్‌లోడ్ చేయండి",
+             "clear": "క్లియర్"
+         },
++        "recordingInput": {
++            "recordAudio": "వాయిస్ నోట్ రికార్డ్ చేయండి",
++            "recordVideo": "వీడియో రికార్డ్ చేయండి",
++            "stop": "రికార్డింగ్ ఆపండి",
++            "recording": "రికార్డ్ అవుతోంది",
++            "maxDuration": "గరిష్ఠంగా {duration}",
++            "recordAgain": "మళ్లీ రికార్డ్ చేయండి",
++            "orUpload": "లేదా ఫైల్‌ను అప్‌లోడ్ చేయండి",
++            "remove": "రికార్డింగ్‌ను తొలగించండి",
++            "saved": "రికార్డింగ్ జోడించబడింది",
++            "autoStopped": "గరిష్ఠ నిడివికి చేరుకుంది, రికార్డింగ్ ఆగింది.",
++            "micBlocked": "మైక్రోఫోన్ యాక్సెస్ బ్లాక్ చేయబడింది. బ్రౌజర్ సెట్టింగ్‌లలో అనుమతించండి, లేదా బదులుగా ఫైల్‌ను అప్‌లోడ్ చేయండి.",
++            "cameraBlocked": "కెమెరా లేదా మైక్రోఫోన్ యాక్సెస్ బ్లాక్ చేయబడింది. బ్రౌజర్ సెట్టింగ్‌లలో అనుమతించండి, లేదా బదులుగా ఫైల్‌ను అప్‌లోడ్ చేయండి.",
++            "notSupported": "ఈ బ్రౌజర్‌లో రికార్డింగ్‌కు మద్దతు లేదు. దయచేసి బదులుగా ఫైల్‌ను అప్‌లోడ్ చేయండి.",
++            "empty": "ఏమీ రికార్డ్ కాలేదు. దయచేసి మళ్లీ ప్రయత్నించండి.",
++            "tooLarge": "రికార్డింగ్ {count}MB కంటే పెద్దది. చిన్నదాన్ని రికార్డ్ చేయండి లేదా చిన్న ఫైల్‌ను అప్‌లోడ్ చేయండి.",
++            "invalidAudioFile": "దయచేసి ఆడియో ఫైల్‌ను ఎంచుకోండి.",
++            "invalidVideoFile": "దయచేసి వీడియో ఫైల్‌ను ఎంచుకోండి."
++        },
+         "barcodeInput": {
+             "clearCode": "స్కాన్ చేసిన కోడ్‌ను తొలగించండి",
+             "clickToOpenCamera": "క్లిక్ చేయండి కెమెరా తెరవండి"
+diff --git a/client/i18n/lang/tr.json b/client/i18n/lang/tr.json
+index d27a44f..63cf4a7 100644
+--- a/client/i18n/lang/tr.json
++++ b/client/i18n/lang/tr.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Bunun yerine dosya yükle",
+             "clear": "Temizle"
+         },
++        "recordingInput": {
++            "recordAudio": "Sesli not kaydet",
++            "recordVideo": "Video kaydet",
++            "stop": "Kaydı durdur",
++            "recording": "Kaydediliyor",
++            "maxDuration": "En fazla {duration}",
++            "recordAgain": "Yeniden kaydet",
++            "orUpload": "veya bir dosya yükle",
++            "remove": "Kaydı kaldır",
++            "saved": "Kayıt eklendi",
++            "autoStopped": "Maksimum süreye ulaşıldı, kayıt durduruldu.",
++            "micBlocked": "Mikrofon erişimi engellenmiş. Tarayıcı ayarlarından izin verin veya bunun yerine bir dosya yükleyin.",
++            "cameraBlocked": "Kamera veya mikrofon erişimi engellenmiş. Tarayıcı ayarlarından izin verin veya bunun yerine bir dosya yükleyin.",
++            "notSupported": "Bu tarayıcıda kayıt desteklenmiyor. Lütfen bunun yerine bir dosya yükleyin.",
++            "empty": "Hiçbir şey kaydedilmedi. Lütfen tekrar deneyin.",
++            "tooLarge": "Kayıt {count} MB boyutundan büyük. Daha kısa bir kayıt yapın veya daha küçük bir dosya yükleyin.",
++            "invalidAudioFile": "Lütfen bir ses dosyası seçin.",
++            "invalidVideoFile": "Lütfen bir video dosyası seçin."
++        },
+         "barcodeInput": {
+             "clearCode": "Taranan kodu temizle",
+             "clickToOpenCamera": "Kamera açmak için tıklayın"
+diff --git a/client/i18n/lang/uk.json b/client/i18n/lang/uk.json
+index 9c0d501..e6329b5 100644
+--- a/client/i18n/lang/uk.json
++++ b/client/i18n/lang/uk.json
+@@ -82,6 +82,25 @@
+       "uploadFileInstead": "Завантажити файл замість цього",
+       "clear": "Очистити"
+     },
++    "recordingInput": {
++      "recordAudio": "Записати голосове повідомлення",
++      "recordVideo": "Записати відео",
++      "stop": "Зупинити запис",
++      "recording": "Триває запис",
++      "maxDuration": "До {duration}",
++      "recordAgain": "Записати знову",
++      "orUpload": "або завантажте файл",
++      "remove": "Видалити запис",
++      "saved": "Запис додано",
++      "autoStopped": "Досягнуто максимальної тривалості, запис зупинено.",
++      "micBlocked": "Доступ до мікрофона заблоковано. Дозвольте його в налаштуваннях браузера або завантажте файл.",
++      "cameraBlocked": "Доступ до камери або мікрофона заблоковано. Дозвольте його в налаштуваннях браузера або завантажте файл.",
++      "notSupported": "Цей браузер не підтримує запис. Будь ласка, завантажте файл.",
++      "empty": "Нічого не записано. Будь ласка, спробуйте ще раз.",
++      "tooLarge": "Запис більший за {count} МБ. Запишіть коротший або завантажте менший файл.",
++      "invalidAudioFile": "Будь ласка, виберіть аудіофайл.",
++      "invalidVideoFile": "Будь ласка, виберіть відеофайл."
++    },
+     "barcodeInput": {
+       "clearCode": "Очистити відсканований код",
+       "clickToOpenCamera": "Клацніть, щоб відкрити камеру"
+diff --git a/client/i18n/lang/ur.json b/client/i18n/lang/ur.json
+index ebbe9ba..f9e12fa 100644
+--- a/client/i18n/lang/ur.json
++++ b/client/i18n/lang/ur.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "اس کے بجائے فائل اپلوڈ کریں",
+             "clear": "صاف کریں"
+         },
++        "recordingInput": {
++            "recordAudio": "وائس نوٹ ریکارڈ کریں",
++            "recordVideo": "ویڈیو ریکارڈ کریں",
++            "stop": "ریکارڈنگ بند کریں",
++            "recording": "ریکارڈنگ جاری ہے",
++            "maxDuration": "زیادہ سے زیادہ {duration}",
++            "recordAgain": "دوبارہ ریکارڈ کریں",
++            "orUpload": "یا فائل اپ لوڈ کریں",
++            "remove": "ریکارڈنگ ہٹائیں",
++            "saved": "ریکارڈنگ شامل کر دی گئی",
++            "autoStopped": "زیادہ سے زیادہ دورانیہ پورا ہو گیا، ریکارڈنگ رک گئی۔",
++            "micBlocked": "مائیکروفون تک رسائی بلاک ہے۔ اپنے براؤزر کی ترتیبات میں اجازت دیں، یا اس کے بجائے فائل اپ لوڈ کریں۔",
++            "cameraBlocked": "کیمرے یا مائیکروفون تک رسائی بلاک ہے۔ اپنے براؤزر کی ترتیبات میں اجازت دیں، یا اس کے بجائے فائل اپ لوڈ کریں۔",
++            "notSupported": "اس براؤزر میں ریکارڈنگ سپورٹ نہیں ہے۔ براہِ کرم اس کے بجائے فائل اپ لوڈ کریں۔",
++            "empty": "کچھ ریکارڈ نہیں ہوا۔ براہِ کرم دوبارہ کوشش کریں۔",
++            "tooLarge": "ریکارڈنگ {count}MB سے بڑی ہے۔ چھوٹی ریکارڈنگ کریں یا چھوٹی فائل اپ لوڈ کریں۔",
++            "invalidAudioFile": "براہِ کرم آڈیو فائل منتخب کریں۔",
++            "invalidVideoFile": "براہِ کرم ویڈیو فائل منتخب کریں۔"
++        },
+         "barcodeInput": {
+             "clearCode": "اسکین کیا گیا کوڈ صاف کریں",
+             "clickToOpenCamera": "کیمرے کھولنے کے لیے کلک کریں"
+diff --git a/client/i18n/lang/vi.json b/client/i18n/lang/vi.json
+index b5326ff..6fe0fe0 100644
+--- a/client/i18n/lang/vi.json
++++ b/client/i18n/lang/vi.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "Tải lên tệp thay thế",
+             "clear": "Xóa"
+         },
++        "recordingInput": {
++            "recordAudio": "Ghi âm tin nhắn thoại",
++            "recordVideo": "Quay video",
++            "stop": "Dừng ghi",
++            "recording": "Đang ghi",
++            "maxDuration": "Tối đa {duration}",
++            "recordAgain": "Ghi lại",
++            "orUpload": "hoặc tải tệp lên",
++            "remove": "Gỡ bản ghi",
++            "saved": "Đã thêm bản ghi",
++            "autoStopped": "Đã đạt độ dài tối đa, bản ghi đã dừng.",
++            "micBlocked": "Quyền truy cập micrô đang bị chặn. Hãy cho phép trong phần cài đặt trình duyệt, hoặc tải tệp lên.",
++            "cameraBlocked": "Quyền truy cập máy ảnh hoặc micrô đang bị chặn. Hãy cho phép trong phần cài đặt trình duyệt, hoặc tải tệp lên.",
++            "notSupported": "Trình duyệt này không hỗ trợ ghi. Vui lòng tải tệp lên.",
++            "empty": "Chưa ghi được gì. Vui lòng thử lại.",
++            "tooLarge": "Bản ghi lớn hơn {count}MB. Hãy ghi bản ngắn hơn hoặc tải lên tệp nhỏ hơn.",
++            "invalidAudioFile": "Vui lòng chọn một tệp âm thanh.",
++            "invalidVideoFile": "Vui lòng chọn một tệp video."
++        },
+         "barcodeInput": {
+             "clearCode": "Xóa mã đã quét",
+             "clickToOpenCamera": "Nhấp để mở Camera"
+diff --git a/client/i18n/lang/zh.json b/client/i18n/lang/zh.json
+index 5e0e1ae..82d7107 100644
+--- a/client/i18n/lang/zh.json
++++ b/client/i18n/lang/zh.json
+@@ -82,6 +82,25 @@
+             "uploadFileInstead": "改为上传文件",
+             "clear": "清除"
+         },
++        "recordingInput": {
++            "recordAudio": "录制语音留言",
++            "recordVideo": "录制视频",
++            "stop": "停止录制",
++            "recording": "正在录制",
++            "maxDuration": "最长 {duration}",
++            "recordAgain": "重新录制",
++            "orUpload": "或上传文件",
++            "remove": "移除录制内容",
++            "saved": "已添加录制内容",
++            "autoStopped": "已达到最大时长，录制已停止。",
++            "micBlocked": "麦克风访问被阻止。请在浏览器设置中允许，或改为上传文件。",
++            "cameraBlocked": "摄像头或麦克风访问被阻止。请在浏览器设置中允许，或改为上传文件。",
++            "notSupported": "此浏览器不支持录制。请改为上传文件。",
++            "empty": "未录制到任何内容。请重试。",
++            "tooLarge": "录制内容超过 {count}MB。请录制更短的内容或上传更小的文件。",
++            "invalidAudioFile": "请选择音频文件。",
++            "invalidVideoFile": "请选择视频文件。"
++        },
+         "barcodeInput": {
+             "clearCode": "清除已扫描的代码",
+             "clickToOpenCamera": "点击打开相机"
+diff --git a/client/lib/forms/FormLogicConditionChecker.js b/client/lib/forms/FormLogicConditionChecker.js
+index 6ce3f1d..7cff24b 100644
+--- a/client/lib/forms/FormLogicConditionChecker.js
++++ b/client/lib/forms/FormLogicConditionChecker.js
+@@ -127,6 +127,8 @@ function propertyConditionMet(propertyCondition, value) {
+     case "multi_select":
+       return multiSelectConditionMet(propertyCondition, value)
+     case "files":
++    case "audio_recording": // Moves (mm-recording): recordings use the files conditions
++    case "video_recording":
+       return filesConditionMet(propertyCondition, value)
+     case "matrix":
+       return matrixConditionMet(propertyCondition, value)
+diff --git a/client/lib/forms/media-recording.js b/client/lib/forms/media-recording.js
+new file mode 100644
+index 0000000..f5d68d3
+--- /dev/null
++++ b/client/lib/forms/media-recording.js
+@@ -0,0 +1,72 @@
++// Moves (mm-recording): shared helpers for the voice and video recording blocks.
++
++export const RECORDING_TYPES = ['audio_recording', 'video_recording']
++
++export const DEFAULT_MAX_DURATION = { audio: 180, video: 120 }
++
++// Must match MediaRecordingFields::EXTENSIONS on the API.
++export const RECORDING_EXTENSIONS = {
++  audio: ['webm', 'weba', 'ogg', 'oga', 'opus', 'mp3', 'mpeg', 'm4a', 'mp4', 'aac', 'wav', 'flac', 'caf', '3gp'],
++  video: ['webm', 'mp4', 'm4v', 'mov', 'ogv', 'ogg', 'mkv', '3gp'],
++}
++
++// Preferred containers first; Safari only records mp4.
++const MIME_CANDIDATES = {
++  audio: ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'],
++  video: ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'],
++}
++
++const EXTENSION_BY_MIME = {
++  'audio/webm': 'webm',
++  'video/webm': 'webm',
++  'audio/mp4': 'm4a',
++  'video/mp4': 'mp4',
++  'audio/ogg': 'ogg',
++  'video/ogg': 'ogv',
++  'audio/mpeg': 'mp3',
++  'audio/wav': 'wav',
++}
++
++export const recordingKind = type => (type === 'video_recording' ? 'video' : 'audio')
++
++export function pickRecordingMimeType(kind) {
++  if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return ''
++  return MIME_CANDIDATES[kind].find(type => MediaRecorder.isTypeSupported(type)) || ''
++}
++
++export function recordingFileInfo(mimeType, kind) {
++  const baseType = (mimeType || '').split(';')[0].trim().toLowerCase() || (kind === 'video' ? 'video/webm' : 'audio/webm')
++  return { type: baseType, extension: EXTENSION_BY_MIME[baseType] || 'webm' }
++}
++
++// Keeps a recording near the size limit: 90% of the limit spread over the max duration, capped at a good quality.
++export function recordingBitrate(kind, mbLimit, maxSeconds) {
++  const cap = kind === 'video' ? 1_500_000 : 128_000
++  const floor = kind === 'video' ? 250_000 : 32_000
++  if (!mbLimit || !maxSeconds) return cap
++  return Math.max(floor, Math.min(cap, Math.floor((mbLimit * 1_000_000 * 8 * 0.9) / maxSeconds)))
++}
++
++export function formatRecordingTime(totalSeconds) {
++  const seconds = Math.max(0, Math.floor(totalSeconds || 0))
++  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
++}
++
++// MediaRecorder webm files have no duration header, so players show Infinity and can't seek.
++// Seeking far ahead once makes the browser compute the real duration. Use on @loadedmetadata.
++export function fixInfiniteDuration(event) {
++  const media = event?.target
++  if (!media || media.duration !== Infinity) return
++  const reset = () => {
++    media.removeEventListener('timeupdate', reset)
++    media.currentTime = 0
++  }
++  media.addEventListener('timeupdate', reset)
++  media.currentTime = 1e101
++}
++
++export function recordingUrl(value) {
++  const first = Array.isArray(value) ? value[0] : value
++  const url = typeof first === 'object' ? first?.file_url : first
++  return typeof url === 'string' && /^(https?:|blob:)/.test(url) ? url : null
++}
+diff --git a/client/test/nuxt/recording-input.spec.ts b/client/test/nuxt/recording-input.spec.ts
+new file mode 100644
+index 0000000..753b936
+--- /dev/null
++++ b/client/test/nuxt/recording-input.spec.ts
+@@ -0,0 +1,180 @@
++// Moves (mm-recording): recorder flow without a real browser (MediaRecorder and getUserMedia are faked).
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++import { flushPromises, mount } from '@vue/test-utils'
++import RecordingInput from '../../components/forms/heavy/RecordingInput.vue'
++import { storeFile } from '../../lib/file-uploads.js'
++
++vi.mock('../../lib/file-uploads.js', async importOriginal => ({
++  ...await importOriginal<typeof import('../../lib/file-uploads.js')>(),
++  storeFile: vi.fn(),
++}))
++
++class FakeRecorder {
++  static isTypeSupported = (type: string) => type === 'audio/webm;codecs=opus' || type.startsWith('video/webm;codecs=vp9')
++  static last: FakeRecorder | null = null
++  state = 'inactive'
++  mimeType: string
++  options: Record<string, unknown>
++  ondataavailable: ((event: { data: Blob }) => void) | null = null
++  onstop: (() => void) | null = null
++  constructor(_stream: unknown, options: Record<string, unknown> = {}) {
++    this.options = options
++    this.mimeType = String(options.mimeType || '')
++    FakeRecorder.last = this
++  }
++
++  start() { this.state = 'recording' }
++  stop(bytes = 'audio-bytes') {
++    this.state = 'inactive'
++    if (bytes) this.ondataavailable?.({ data: new Blob([bytes], { type: this.mimeType }) })
++    this.onstop?.()
++  }
++}
++
++const track = { stop: vi.fn() }
++const getUserMedia = vi.fn()
++
++function createWrapper(props = {}) {
++  return mount(RecordingInput, {
++    props: { name: 'voice', modelValue: null, mbLimit: 10, ...props },
++    global: {
++      mocks: { $t: (key: string) => key },
++      stubs: {
++        InputWrapper: { template: '<div><slot /></div>' },
++        Loader: true,
++        UButton: { props: ['icon', 'loading', 'disabled'], template: '<button type="button" :disabled="disabled" @click="$emit(\'click\')"><slot /></button>' },
++      },
++    },
++  })
++}
++
++const buttonWithText = (wrapper, text: string) => wrapper.findAll('button').find(button => button.text() === text)!
++
++describe('RecordingInput', () => {
++  beforeEach(() => {
++    vi.clearAllMocks()
++    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
++    FakeRecorder.last = null
++    vi.stubGlobal('MediaRecorder', FakeRecorder)
++    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia }, configurable: true })
++    getUserMedia.mockResolvedValue({ getTracks: () => [track] })
++    vi.mocked(storeFile).mockResolvedValue({ uuid: 'upload-id', extension: 'webm' })
++    globalThis.URL.createObjectURL = vi.fn(() => 'blob:recording')
++    globalThis.URL.revokeObjectURL = vi.fn()
++  })
++
++  afterEach(() => {
++    vi.useRealTimers()
++    vi.unstubAllGlobals()
++  })
++
++  it('records a voice note, holds submit while busy and stores a file list answer', async () => {
++    const release = vi.fn()
++    const beginFileUpload = vi.fn(() => release)
++    const wrapper = createWrapper({ beginFileUpload })
++
++    await buttonWithText(wrapper, 'forms.recordingInput.recordAudio').trigger('click')
++    await flushPromises()
++
++    expect(getUserMedia).toHaveBeenCalledWith({ audio: true })
++    expect(FakeRecorder.last?.options.mimeType).toBe('audio/webm;codecs=opus')
++    expect(beginFileUpload).toHaveBeenCalledTimes(1)
++    expect(wrapper.text()).toContain('forms.recordingInput.recording')
++
++    await buttonWithText(wrapper, 'forms.recordingInput.stop').trigger('click')
++    await flushPromises()
++
++    const uploaded = vi.mocked(storeFile).mock.calls[0][0] as File
++    expect(uploaded.name).toBe('voice-recording.webm')
++    expect(uploaded.type).toBe('audio/webm')
++    expect(track.stop).toHaveBeenCalled()
++    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([['voice-recording_upload-id.webm']])
++    expect(wrapper.find('audio').attributes('src')).toBe('blob:recording')
++    expect(release).toHaveBeenCalledTimes(1)
++    expect(beginFileUpload).toHaveBeenCalledTimes(1)
++  })
++
++  it('stops automatically at the max duration', async () => {
++    const wrapper = createWrapper({ maxDurationSeconds: 5 })
++    await buttonWithText(wrapper, 'forms.recordingInput.recordAudio').trigger('click')
++    await flushPromises()
++
++    vi.advanceTimersByTime(5250)
++    await flushPromises()
++
++    expect(FakeRecorder.last?.state).toBe('inactive')
++    expect(storeFile).toHaveBeenCalledTimes(1)
++    expect(wrapper.find('[role="status"]').text()).toBe('forms.recordingInput.saved')
++  })
++
++  it('records video with a live camera preview', async () => {
++    const wrapper = createWrapper({ mode: 'video' })
++    await buttonWithText(wrapper, 'forms.recordingInput.recordVideo').trigger('click')
++    await flushPromises()
++
++    expect(getUserMedia.mock.calls[0][0]).toMatchObject({ audio: true, video: { facingMode: 'user' } })
++    expect(String(FakeRecorder.last?.options.mimeType)).toMatch(/^video\/webm/)
++    const preview = wrapper.get('video').element as HTMLVideoElement
++    expect(preview.muted).toBe(true)
++    expect(preview.autoplay).toBe(true)
++    expect((preview as HTMLVideoElement & { srcObject: unknown }).srcObject).toEqual({ getTracks: expect.any(Function) })
++  })
++
++  it('explains when the microphone is blocked and releases submit', async () => {
++    getUserMedia.mockRejectedValue(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
++    const release = vi.fn()
++    const wrapper = createWrapper({ beginFileUpload: () => release })
++
++    await buttonWithText(wrapper, 'forms.recordingInput.recordAudio').trigger('click')
++    await flushPromises()
++
++    expect(wrapper.get('[role="alert"]').text()).toBe('forms.recordingInput.micBlocked')
++    expect(release).toHaveBeenCalledTimes(1)
++    expect(storeFile).not.toHaveBeenCalled()
++  })
++
++  it('refuses an empty or too large recording without uploading', async () => {
++    const wrapper = createWrapper({ mbLimit: 0.000001 })
++    await buttonWithText(wrapper, 'forms.recordingInput.recordAudio').trigger('click')
++    await flushPromises()
++    FakeRecorder.last!.stop('')
++    await flushPromises()
++    expect(wrapper.get('[role="alert"]').text()).toBe('forms.recordingInput.empty')
++
++    await buttonWithText(wrapper, 'forms.recordingInput.recordAudio').trigger('click')
++    await flushPromises()
++    FakeRecorder.last!.stop()
++    await flushPromises()
++    expect(wrapper.get('[role="alert"]').text()).toBe('forms.recordingInput.tooLarge')
++    expect(storeFile).not.toHaveBeenCalled()
++  })
++
++  it('uploads an audio file as a fallback and refuses other files', async () => {
++    const wrapper = createWrapper()
++    const input = wrapper.get('input[type="file"]')
++    expect(input.attributes('accept')).toBe('audio/*')
++
++    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'cv.pdf', { type: 'application/pdf' })], configurable: true })
++    await input.trigger('change')
++    expect(wrapper.get('[role="alert"]').text()).toBe('forms.recordingInput.invalidAudioFile')
++    expect(storeFile).not.toHaveBeenCalled()
++
++    vi.mocked(storeFile).mockResolvedValue({ uuid: 'upload-id', extension: 'm4a' })
++    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'memo.m4a', { type: 'audio/x-m4a' })], configurable: true })
++    await input.trigger('change')
++    await flushPromises()
++    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([['memo_upload-id.m4a']])
++  })
++
++  it('plays a stored submission answer read only', async () => {
++    const wrapper = createWrapper({
++      disabled: true,
++      modelValue: [{ file_url: 'https://forms.test/file.webm?signature=1', file_name: 'voice_1.webm' }],
++    })
++    await flushPromises()
++
++    expect(wrapper.find('audio').attributes('src')).toBe('https://forms.test/file.webm?signature=1')
++    expect(wrapper.find('input[type="file"]').exists()).toBe(false)
++    expect(wrapper.text()).not.toContain('forms.recordingInput.recordAgain')
++  })
++})
