@@ -26,6 +26,33 @@ This repo is public: OpnForm is AGPL-3.0, so our changes are published here. No 
   with HQ every minute. OpnForm's sign-up, password resets and other sign-ins are off; only the agent's test account
   (`PASSWORD_SIGNIN`) keeps password sign-in. Forms (`/forms/<slug>`), submitting them and their uploads stay public.
 
+## Telemetry
+
+Everything lands in Moves HQ › Admin › Telemetry (app `forms`, Analytics Engine `mm_telemetry`; HQ's docs/telemetry.md),
+written by the Worker (`src/telemetry.ts`):
+
+- `fn`: every request through the Worker (`GET /home`, `GET /api/open/forms`, `POST /api/forms/:id/answer`,
+  `GET /forms/:id`…), ids, form slugs and query left out, with who (the HQ pass's email on team calls; empty for
+  respondents), time, status and country. Not recorded: built files (Nuxt's `/_nuxt/`, `/_i18n/`, islands, payloads,
+  images, fonts, form assets), the boot log and HQ's uptime probe.
+- `job`: the keep-warm cron (`cron:keep-warm`, every 4 minutes), and from inside the container each queue job
+  (`queue:<queue>:<Job>`: integrations, emails, view stats) and scheduled task (`schedule:<command>`).
+- `api`: HQ's sign-in calls (`hq:redeemForms`, `hq:checkForms`), email (`email:send`, the container's mail through
+  `mail.internal`), and from inside the container every outside call through Laravel's Http client (webhooks,
+  Slack/Discord/Telegram integrations, IP location…: `slack:POST /services/:id`), ids and query out, status, ms.
+  Not counted: the app's own R2 file calls (AWS SDK; uploads go from the browser straight to R2).
+- `db`: Postgres statements ≥ 500 ms or failed, by verb and table (`SELECT forms`), never values (a failure says only
+  its SQLSTATE).
+- No `ai`: OpnForm's AI features need an OpenAI key, which this instance doesn't have.
+- Container points (patches/0005, `MovesTelemetryServiceProvider`) go to the Worker at `http://telemetry.internal/points`
+  (`containerPoints`, api/db/job only, source `container:api|cli`), by a fixed address and Host header (read-only
+  `/etc/hosts`), after the response is sent, after each job and at exit.
+- Browser: only team pages get `t.js`, with the signed-in person (`mmTelemetryUser`) from the Worker (`framed`,
+  src/hq.ts): views, clicks, errors, vitals. **Forms respondents fill in (`/forms/<slug>`) never load it**, and a team
+  member opening a form inside the app records no clicks there (`data-track-off`).
+- Rate limits: d4 = % of the limit used when an answer says (HQ's convention), never "remaining".
+- Never recorded: answers, form values, uploaded files, email content, tokens, cookies, query strings.
+
 ## Our changes (`patches/`)
 
 | Patch | What |
@@ -34,6 +61,7 @@ This repo is public: OpnForm is AGPL-3.0, so our changes are published here. No 
 | 0002-hq-session | `POST /api/moves/hq-session`: the Worker's signed request makes or finds the user, puts them in the one shared "Moves Method" workspace (HQ admins as its admins) and returns OpnForm's JWT. Tests: `api/tests/Feature/Moves/HqSessionTest.php`. |
 | 0003-branding | The name "Moves Forms" and our icon (favicon, logo). |
 | 0004-voice-and-video-recording | Two new question types, **Voice recording** and **Video recording**: the respondent records in the browser (or uploads a file), with a max length and size per question; the file uploads like a file answer and plays inline in submissions. Server checks the type (audio/video), one file, the size. Tests: `api/tests/Feature/Forms/MediaRecordingSubmissionTest.php`, `client/test/nuxt/recording-input.spec.ts`. |
+| 0005-telemetry | `MovesTelemetryServiceProvider`: outside calls, slow or failed queries, queue jobs and scheduled tasks posted to the Worker (README "Telemetry"); on only when `MOVES_TELEMETRY_SINK` is set. Tests: `api/tests/Unit/Moves/MovesTelemetryTest.php`. |
 
 To change OpnForm: clone it at the pinned commit (see `Dockerfile`), `git apply patches/*.patch`, commit your change,
 `git format-patch -1 --binary` it into `patches/` with the next number, and add it here.

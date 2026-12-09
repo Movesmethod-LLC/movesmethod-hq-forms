@@ -27,6 +27,9 @@
   },
   "triggers": { "crons": ["*/4 * * * *"] },
   "routes": [{ "pattern": "forms.movesmethodtest.com", "custom_domain": true }],
-  // Telemetry: logs + traces (docs/telemetry.md in movesmethod-hq).
+  // Telemetry: points in Analytics Engine mm_telemetry (src/telemetry.ts, README "Telemetry"), logs + traces
+  // (docs/telemetry.md in movesmethod-hq).
+  "analytics_engine_datasets": [{ "binding": "TELEMETRY", "dataset": "mm_telemetry" }],
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "observability": { "enabled": true, "logs": { "invocation_logs": true }, "traces": { "enabled": true, "head_sampling_rate": 1 } }
 }
