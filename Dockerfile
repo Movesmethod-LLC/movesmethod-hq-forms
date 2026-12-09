@@ -36,7 +36,7 @@ FROM php:8.3.37-fpm-alpine
 RUN apk add --no-cache libzip libpng libpq postgresql-client procps unzip bash icu-libs nginx redis libstdc++ libgcc \
  && apk add --no-cache --virtual .build-deps $PHPIZE_DEPS libzip-dev libpng-dev postgresql-dev oniguruma-dev icu-dev \
  && docker-php-ext-configure pgsql && docker-php-ext-configure gd \
- && docker-php-ext-install -j$(nproc) pdo zip gd pgsql pdo_pgsql bcmath pcntl \
+ && docker-php-ext-install -j$(nproc) pdo zip gd pgsql pdo_pgsql bcmath pcntl opcache \
  && pecl install redis && docker-php-ext-enable redis && apk del .build-deps
 COPY --from=node:24.22.1-alpine /usr/local/bin/node /usr/local/bin/node
 WORKDIR /usr/share/nginx/html

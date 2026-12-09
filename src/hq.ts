@@ -12,6 +12,8 @@
    Password sign-in is only for PASSWORD_SIGNIN (the agent's test account); sign-up, password resets and OpnForm's other
    sign-ins are off. Forms themselves (/forms/<slug>), submitting them and their uploads stay public. */
 
+import { type Theme, themeHead } from "./theme";
+
 export interface HqRpc {
   redeemForms(ticket: string, origin: string): Promise<{ email: string; name: string; admin: boolean } | { error: string }>;
   checkForms(email: string): Promise<{ allowed: boolean }>;
@@ -183,12 +185,13 @@ const TRACK_OFF = `(function(){function f(){var p=location.pathname;document.doc
     team pages only HQ (NUXT_ALLOWED_EMBED_DOMAINS), forms anywhere.
     Telemetry (README "Telemetry"): only team pages load t.js (page views, errors, vitals, clicks), naming the signed-in
     person. Forms that respondents fill in never load it, so nothing of theirs is recorded in the browser. */
-export function framed(res: Response, env: HqEnv, team: boolean, who = ""): Response {
+export function framed(res: Response, env: HqEnv, team: boolean, who = "", theme: Theme = "light"): Response {
   if (!team || !(res.headers.get("content-type") ?? "").includes("text/html")) return res;
   const out = new Response(res.body, res);
   const hq = JSON.stringify(env.HQ_URL);
   return new HTMLRewriter()
     .on("head", { element: e => {
+      e.prepend(themeHead(theme), { html: true });
       e.append(`<script>try{if(window.parent!==window)window.parent.postMessage({type:"forms:ready"},${hq})}catch(e){}</script>`, { html: true });
       e.append(`<script>window.mmTelemetryUser=${inline({ who: who.toLowerCase(), team: "" })};try{${TRACK_OFF}}catch(e){}</script>`, { html: true });
       e.append(`<script src="https://t.movesmethodtest.com/t.js" data-app="forms" async></script>`, { html: true });

@@ -9,7 +9,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-  "containers": [{ "class_name": "OpnForm", "image": "./Dockerfile", "instance_type": "standard-2", "max_instances": 1 }],
+  "containers": [{ "class_name": "OpnForm", "image": "./Dockerfile", "instance_type": "standard-2", "max_instances": 1, "constraints": { "regions": ["WEUR"] } }],
   "durable_objects": { "bindings": [{ "name": "FORMS", "class_name": "OpnForm" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OpnForm"] }],
   // Cloudflare Email Service; login.movesmethodtest.com is HQ's onboarded sending domain.
