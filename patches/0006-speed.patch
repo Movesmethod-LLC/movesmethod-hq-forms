@@ -1,4 +1,4 @@
-From 22fb2505a20192dbfe0121d465e9e39dcb021dd5 Mon Sep 17 00:00:00 2001
+From 883e859590c9a1b6fa17edd65a48fd0c77d3f5f5 Mon Sep 17 00:00:00 2001
 From: Brahim HAMICHAN <98790932+brahimhamichan@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 02:47:38 +0000
 Subject: [PATCH] 0006 speed: keep each php-fpm worker's database connection
@@ -7,8 +7,8 @@ Subject: [PATCH] 0006 speed: keep each php-fpm worker's database connection
 ---
  api/app/Http/Kernel.php                       |  1 +
  api/app/Http/Middleware/MovesServerTiming.php | 32 +++++++++++++++++++
- api/config/database.php                       |  3 ++
- 3 files changed, 36 insertions(+)
+ api/config/database.php                       |  5 +++
+ 3 files changed, 38 insertions(+)
  create mode 100644 api/app/Http/Middleware/MovesServerTiming.php
 
 diff --git a/api/app/Http/Kernel.php b/api/app/Http/Kernel.php
@@ -62,16 +62,18 @@ index 0000000..b8b581b
 +    }
 +}
 diff --git a/api/config/database.php b/api/config/database.php
-index af59420..e1bf202 100644
+index af59420..7033ca6 100644
 --- a/api/config/database.php
 +++ b/api/config/database.php
-@@ -76,6 +76,9 @@ return [
+@@ -76,6 +76,11 @@ return [
              'prefix_indexes' => true,
              'schema' => 'public',
              'sslmode' => 'prefer',
 +            // Moves: each php-fpm worker keeps its database connection between requests instead of opening a new
-+            // TLS one to Neon every time (about 4 round trips each); Laravel reconnects if Neon dropped it.
-+            'options' => extension_loaded('pdo_pgsql') && env('DB_PERSISTENT', false) ? [PDO::ATTR_PERSISTENT => true] : [],
++            // TLS one to Neon every time (about 4 round trips each); Laravel reconnects if Neon dropped it. And each
++            // query is one round trip, not three (prepare, execute, deallocate): the query and its values go together
++            // (PQexecParams), still typed by Postgres (emulated prepares would break `bool = 1`).
++            'options' => extension_loaded('pdo_pgsql') && env('DB_PERSISTENT', false) ? [PDO::ATTR_PERSISTENT => true, PDO::PGSQL_ATTR_DISABLE_PREPARES => true] : [],
          ],
  
          'readonly' => [
