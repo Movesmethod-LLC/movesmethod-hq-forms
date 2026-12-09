@@ -1,0 +1,32 @@
+// Moves Forms: OpnForm on Moves Method's Cloudflare account (src/index.ts explains the pieces).
+// Secrets (wrangler secret put): DATABASE_URL (Neon project "Moves Method Forms", database opnform, role opnform_app),
+// APP_KEY (Laravel), JWT_SECRET, HQ_SESSION_SECRET (signs src/hq.ts's session requests), R2_ACCESS_KEY_ID and
+// R2_SECRET_ACCESS_KEY (an account API token scoped to the movesmethod-forms bucket).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "movesmethod-forms",
+  "account_id": "c16cd8978190ed06c3a9d2ecf473abe8",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "containers": [{ "class_name": "OpnForm", "image": "./Dockerfile", "instance_type": "standard-2", "max_instances": 1 }],
+  "durable_objects": { "bindings": [{ "name": "FORMS", "class_name": "OpnForm" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OpnForm"] }],
+  // Cloudflare Email Service; login.movesmethodtest.com is HQ's onboarded sending domain.
+  "send_email": [{ "name": "EMAIL" }],
+  // Sign-in through Moves HQ (src/hq.ts): HQ's FormsRpc entrypoint, reachable only over this binding.
+  "services": [{ "binding": "HQ_RPC", "service": "movesmethod-hq", "entrypoint": "FormsRpc" }],
+  "vars": {
+    "WEB_ORIGIN": "https://forms.movesmethodtest.com",
+    "HQ_URL": "https://hq.movesmethodtest.com",
+    "MAIL_FROM": "forms@login.movesmethodtest.com",
+    "MAIL_FROM_NAME": "Moves Method Forms",
+    "PASSWORD_SIGNIN": "devboxhunter@agentmail.to",
+    "R2_ENDPOINT": "https://c16cd8978190ed06c3a9d2ecf473abe8.r2.cloudflarestorage.com",
+    "R2_BUCKET": "movesmethod-forms"
+  },
+  "triggers": { "crons": ["*/4 * * * *"] },
+  "routes": [{ "pattern": "forms.movesmethodtest.com", "custom_domain": true }],
+  // Telemetry: logs + traces (docs/telemetry.md in movesmethod-hq).
+  "observability": { "enabled": true, "logs": { "invocation_logs": true }, "traces": { "enabled": true, "head_sampling_rate": 1 } }
+}

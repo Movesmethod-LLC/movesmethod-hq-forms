@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brahim HAMICHAN <98790932+brahimhamichan@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 23:45:49 +0000
+Subject: [PATCH] 0001 moves unlock: every AGPL feature on our instance, no
+ seat cap (SSO stays gated)
+
+---
+ api/app/Service/Billing/PlanAccessService.php          | 5 +++++
+ api/app/Service/License/SelfHostedSeatLimitService.php | 3 ++-
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/api/app/Service/Billing/PlanAccessService.php b/api/app/Service/Billing/PlanAccessService.php
+index 886318d..d1f8a32 100644
+--- a/api/app/Service/Billing/PlanAccessService.php
++++ b/api/app/Service/Billing/PlanAccessService.php
+@@ -31,6 +31,11 @@ class PlanAccessService
+      */
+     public function selfHostedHasFeature(string $feature): bool
+     {
++        // Moves (0001-moves-unlock): our own instance has every AGPL feature (branding, custom code, roles, SMTP).
++        // Only SSO stays license-gated: its code (app/Enterprise) is under OpnForm's EE license, and Moves signs in through HQ.
++        if (!in_array($feature, ['sso.oidc', 'sso.saml', 'sso.ldap'], true)) {
++            return true;
++        }
+         if ($this->isLicenseGatedFeature($feature)) {
+             return app(LicenseService::class)->hasAppFeature($feature);
+         }
+diff --git a/api/app/Service/License/SelfHostedSeatLimitService.php b/api/app/Service/License/SelfHostedSeatLimitService.php
+index 679248d..dfb261b 100644
+--- a/api/app/Service/License/SelfHostedSeatLimitService.php
++++ b/api/app/Service/License/SelfHostedSeatLimitService.php
+@@ -146,7 +146,8 @@ class SelfHostedSeatLimitService
+ 
+     private function shouldEnforceLimit(): bool
+     {
+-        return (bool) config('app.self_hosted');
++        // Moves (0001-moves-unlock): no seat cap on our own instance; HQ decides who signs in.
++        return false;
+     }
+ 
+     private function hasValidLicense(): bool

@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Brahim HAMICHAN <98790932+brahimhamichan@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 23:50:26 +0000
+Subject: [PATCH] 0002 hq session: HQ's Worker signs people in (shared
+ workspace, admin from HQ)
+
+---
+ .../Controllers/Moves/HqSessionController.php | 75 +++++++++++++++++++
+ api/config/services.php                       |  5 ++
+ api/routes/api.php                            |  3 +
+ api/tests/Feature/Moves/HqSessionTest.php     | 35 +++++++++
+ 4 files changed, 118 insertions(+)
+ create mode 100644 api/app/Http/Controllers/Moves/HqSessionController.php
+ create mode 100644 api/tests/Feature/Moves/HqSessionTest.php
+
+diff --git a/api/app/Http/Controllers/Moves/HqSessionController.php b/api/app/Http/Controllers/Moves/HqSessionController.php
+new file mode 100644
+index 0000000..01ccd5b
+--- /dev/null
++++ b/api/app/Http/Controllers/Moves/HqSessionController.php
+@@ -0,0 +1,75 @@
++<?php
++
++namespace App\Http\Controllers\Moves;
++
++use App\Http\Controllers\Auth\Traits\ManagesJWT;
++use App\Http\Controllers\Controller;
++use App\Models\User;
++use App\Models\UserWorkspace;
++use App\Models\Workspace;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Str;
++
++/**
++ * Moves (0002-hq-session): sign-in through Moves HQ. HQ decides who opens Forms; its Worker (repo movesmethod-hq-forms,
++ * src/hq.ts) swaps HQ's one-time ticket for the person and asks here, from inside the container, for a session.
++ * The request is signed with HQ_SESSION_SECRET (HMAC-SHA256 over "hq-session\n<email>\n<name>\n<admin 1|0>\n<at ms>"),
++ * at most a minute old. A new person is made on first sign-in and joins the team's one shared workspace (the oldest):
++ * as its admin when they're an HQ admin, else as an editor. Everyone shares the same forms.
++ */
++class HqSessionController extends Controller
++{
++    use ManagesJWT;
++
++    public function store(Request $request): JsonResponse
++    {
++        $secret = (string) config('services.moves.hq_session_secret');
++        $email = strtolower(trim((string) $request->input('email')));
++        $name = trim((string) $request->input('name')) ?: Str::before($email, '@');
++        $admin = (bool) $request->input('admin');
++        $at = (int) $request->input('at');
++        $signed = hash_hmac('sha256', "hq-session\n{$request->input('email')}\n{$request->input('name')}\n" . ($admin ? 1 : 0) . "\n{$at}", $secret);
++
++        if ($secret === '' || !hash_equals($signed, (string) $request->header('x-hq-signature'))) {
++            return response()->json(['message' => 'Bad signature.', 'code' => 'BAD_SIGNATURE'], 401);
++        }
++        if (abs((int) (microtime(true) * 1000) - $at) > 60_000) {
++            return response()->json(['message' => 'Expired.', 'code' => 'EXPIRED'], 401);
++        }
++        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
++            return response()->json(['message' => 'Bad email.', 'code' => 'BAD_EMAIL'], 422);
++        }
++
++        $user = DB::transaction(function () use ($email, $name, $admin) {
++            $user = User::whereRaw('lower(email) = ?', [$email])->first();
++            if (!$user) {
++                $user = User::create([
++                    'name' => $name,
++                    'email' => $email,
++                    'password' => bcrypt(Str::random(48)),
++                    'hear_about_us' => 'moves_hq',
++                    'meta' => ['registration_ip' => request()->ip(), 'source' => 'moves_hq'],
++                ]);
++                $user->forceFill(['email_verified_at' => now()])->save();
++            }
++            $workspace = Workspace::orderBy('id')->first()
++                ?? Workspace::create(['name' => 'Moves Method', 'icon' => '📝']);
++            $role = $admin ? User::ROLE_ADMIN : User::ROLE_USER;
++            $link = UserWorkspace::where('workspace_id', $workspace->id)->where('user_id', $user->id)->first();
++            if (!$link) {
++                UserWorkspace::create(['workspace_id' => $workspace->id, 'user_id' => $user->id, 'role' => $role]);
++            } elseif ($admin && $link->role !== User::ROLE_ADMIN) {
++                $link->update(['role' => User::ROLE_ADMIN]);
++            }
++            return $user;
++        });
++
++        if ($user->is_blocked) {
++            return response()->json(['message' => 'Account blocked.', 'code' => 'ACCOUNT_BLOCKED'], 403);
++        }
++
++        return $this->sendLoginResponse($user->fresh(), ['method' => 'moves_hq']);
++    }
++}
+diff --git a/api/config/services.php b/api/config/services.php
+index ec4471a..dc9105f 100644
+--- a/api/config/services.php
++++ b/api/config/services.php
+@@ -1,6 +1,11 @@
+ <?php
+ 
+ return [
++    // Moves (0002-hq-session): shared with HQ's Worker, which signs its session requests with it.
++    'moves' => [
++        'hq_session_secret' => env('HQ_SESSION_SECRET', ''),
++    ],
++
+ 
+     /*
+     |--------------------------------------------------------------------------
+diff --git a/api/routes/api.php b/api/routes/api.php
+index d12ea87..50d123b 100644
+--- a/api/routes/api.php
++++ b/api/routes/api.php
+@@ -442,6 +442,9 @@ Route::group(['middleware' => 'auth.multi'], function () {
+     });
+ });
+ 
++// Moves (0002-hq-session): HQ's Worker asks here for a session; it never reaches this path from outside.
++Route::post('moves/hq-session', [\App\Http\Controllers\Moves\HqSessionController::class, 'store'])->middleware('throttle:60,1');
++
+ Route::group(['middleware' => 'guest:api'], function () {
+     Route::post('login', [LoginController::class, 'login'])->name('login');
+     Route::post('register', [RegisterController::class, 'register']);
+diff --git a/api/tests/Feature/Moves/HqSessionTest.php b/api/tests/Feature/Moves/HqSessionTest.php
+new file mode 100644
+index 0000000..b629453
+--- /dev/null
++++ b/api/tests/Feature/Moves/HqSessionTest.php
+@@ -0,0 +1,35 @@
++<?php
++
++use App\Models\User;
++use App\Models\Workspace;
++
++// Moves (0002-hq-session): HQ's Worker signs people in.
++function hqSession(array $body, ?string $secret = 'test-secret')
++{
++    config(['services.moves.hq_session_secret' => 'test-secret']);
++    $body = array_merge(['name' => 'Sally C', 'admin' => false, 'at' => (int) (microtime(true) * 1000)], $body);
++    $sig = hash_hmac('sha256', "hq-session\n{$body['email']}\n{$body['name']}\n" . ($body['admin'] ? 1 : 0) . "\n{$body['at']}", $secret);
++    return test()->postJson('/moves/hq-session', $body, ['x-hq-signature' => $sig]);
++}
++
++it('makes a new person on first sign-in in the shared workspace, and signs them in again later', function () {
++    $shared = $this->createUserWorkspace($this->createUser());
++
++    hqSession(['email' => 'Sally@MovesMethod.com'])->assertSuccessful()->assertJsonStructure(['token', 'expires_in']);
++    $sally = User::where('email', 'sally@movesmethod.com')->firstOrFail();
++    expect(Workspace::orderBy('id')->first()->id)->toBe($shared->id);
++    expect($sally->workspaces()->pluck('workspaces.id')->all())->toBe([$shared->id]);
++    expect(\App\Models\UserWorkspace::where('user_id', $sally->id)->value('role'))->toBe(User::ROLE_USER);
++
++    hqSession(['email' => 'sally@movesmethod.com', 'admin' => true])->assertSuccessful();
++    expect(User::where('email', 'sally@movesmethod.com')->count())->toBe(1);
++    expect(\App\Models\UserWorkspace::where('user_id', $sally->id)->value('role'))->toBe(User::ROLE_ADMIN);
++});
++
++it('refuses a wrong signature, an old request and no secret', function () {
++    hqSession(['email' => 'x@movesmethod.com'], 'wrong')->assertStatus(401);
++    hqSession(['email' => 'x@movesmethod.com', 'at' => (int) (microtime(true) * 1000) - 120_000])->assertStatus(401);
++    config(['services.moves.hq_session_secret' => '']);
++    $this->postJson('/moves/hq-session', ['email' => 'x@movesmethod.com', 'name' => 'X', 'admin' => false, 'at' => 1], ['x-hq-signature' => 'x'])->assertStatus(401);
++    expect(User::where('email', 'x@movesmethod.com')->exists())->toBeFalse();
++});
