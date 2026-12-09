@@ -121,4 +121,4 @@ event), on its Back button, Escape or ×. `theme` ("light" or "dark") follows th
 **Hiring** uses it on each job (Application forms tab, movesmethod-hq-ats): "Create form" opens the overlay, and the
 saved form is connected to the job (its Send to Hiring) over the `FORMS` binding's `HiringFormsRpc`: `forms(jobId)`,
 `link(email, formId, jobId, jobTitle)`, `unlink(email, formId, jobId)`, answered by patch 0008 from inside the
-container. Another app that wants its own connection adds an integration (0007 is the model) and an RPC like this one.
+container, and `canUse(email)` (HQ's `checkForms`), so the tab offers Create and Edit only to people HQ lets into Forms. Another app that wants its own connection adds an integration (0007 is the model) and an RPC like this one.
