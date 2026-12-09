@@ -124,6 +124,12 @@ export class HiringFormsRpc extends WorkerEntrypoint<Env> {
   forms(jobId: number) { return this.ask("forms", "", { action: "list", jobId }); }
   link(email: string, formId: number, jobId: number, jobTitle: string) { return this.ask("link", email, { action: "link", email, formId, jobId, jobTitle }); }
   unlink(email: string, formId: number, jobId: number) { return this.ask("unlink", email, { action: "unlink", email, formId, jobId }); }
+  /** Whether HQ lets this person into Forms (its `forms` tool): without it the editor overlay can't sign them in. */
+  async canUse(email: string): Promise<{ allowed: boolean }> {
+    const rpc = timedRpc(this.env);
+    if (!rpc || !email) return { allowed: false };
+    return rpc.checkForms(email).then(r => ({ allowed: !!r?.allowed }), () => ({ allowed: false }));
+  }
 }
 
 /* Telemetry: one `fn` point per request a person, respondent or service makes, by route without ids, slugs or query,
