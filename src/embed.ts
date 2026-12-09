@@ -1,6 +1,6 @@
 /* Forms anywhere (README "Forms in any app"): one script, served at /_moves/embed.js, for any Moves app.
 
-     <script src="https://forms.movesmethodtest.com/_moves/embed.js"></script>
+     <script src="https://forms.movesmethodhq.com/_moves/embed.js"></script>   (the old host's copy frames the old host)
      MovesForms.open({ onSaved: form => … })            // make a form in an overlay; form = { id, slug, title, url }
      MovesForms.open({ form: "slug", onSaved, onClose }) // edit one
      MovesForms.embed("#apply", "slug")                 // show a form to fill in, sized to its content

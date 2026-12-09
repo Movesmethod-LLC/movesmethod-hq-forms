@@ -12,6 +12,7 @@
    Password sign-in is only for PASSWORD_SIGNIN (the agent's test account); sign-up, password resets and OpnForm's other
    sign-ins are off. Forms themselves (/forms/<slug>), submitting them and their uploads stay public. */
 
+import { HQ_ORIGINS } from "./domainMove";
 import { type Theme, themeHead } from "./theme";
 
 export interface HqRpc {
@@ -87,8 +88,10 @@ export const safeNext = (raw: unknown) => {
   return /^\/(?![/\\])[^\s]*$/.test(s) && !s.startsWith("/auth/hq/") && !s.startsWith("/login") ? s : "/home";
 };
 
-export function signInUrl(env: HqEnv, next: string) {
-  const back = new URL("/auth/hq/callback", env.WEB_ORIGIN);
+/** HQ's sign-in, back to this path on the host the person is on (old or new, src/domainMove.ts: HQ binds the ticket to
+    that origin). */
+export function signInUrl(env: HqEnv, next: string, origin = env.WEB_ORIGIN) {
+  const back = new URL("/auth/hq/callback", origin);
   back.searchParams.set("next", safeNext(next));
   return `${env.HQ_URL}/api/auth/sso?${new URLSearchParams({ app: "forms", return: back.toString() })}`;
 }
@@ -115,7 +118,7 @@ export async function gate(req: Request, env: HqEnv, url: URL, mint: Mint): Prom
   if (OFF_API.some(r => r.test(path))) return { res: Response.json({ message: "Sign in from Moves HQ." }, { status: 403 }) };
   if (path === "/api/login") return passwordOnly(req, env);
   if ((path === "/login" || path === "/register") && !url.searchParams.has("password"))
-    return { res: Response.redirect(signInUrl(env, "/home"), 302) };
+    return { res: Response.redirect(signInUrl(env, "/home", url.origin), 302) };
   if (path === "/login") return { pass: true, team: false };
 
   const bearer = /^Bearer\s+\S/i.test(req.headers.get("authorization") ?? "");
@@ -125,7 +128,7 @@ export async function gate(req: Request, env: HqEnv, url: URL, mint: Mint): Prom
 
   const html = req.method === "GET" && !api;
   const denied = (status: number, extra: string[] = []) => {
-    const res = html ? Response.redirect(signInUrl(env, path + url.search), 302) : Response.json({ message: "Unauthenticated." }, { status });
+    const res = html ? Response.redirect(signInUrl(env, path + url.search, url.origin), 302) : Response.json({ message: "Unauthenticated." }, { status });
     if (extra.length) { const r = new Response(res.body, res); for (const c of extra) r.headers.append("set-cookie", c); return r; }
     return res;
   };
@@ -154,7 +157,7 @@ async function passwordOnly(req: Request, env: HqEnv): Promise<Gate> {
 /** /auth/hq/callback?ticket=&next= → OpnForm's token and the HQ pass, then the page. */
 async function callback(env: HqEnv, url: URL, mint: Mint): Promise<Response> {
   if (!env.HQ_RPC) return page(503, "Sign-in isn't set up", "This app needs its HQ_RPC binding.");
-  const r = await env.HQ_RPC.redeemForms(url.searchParams.get("ticket") ?? "", env.WEB_ORIGIN).catch(() => ({ error: "hq_unreachable" }));
+  const r = await env.HQ_RPC.redeemForms(url.searchParams.get("ticket") ?? "", url.origin).catch(() => ({ error: "hq_unreachable" }));
   if ("error" in r)
     return r.error === "no_access"
       ? page(403, "You don't have Forms", "Ask Brahim in HQ if you need Forms.")
@@ -188,11 +191,11 @@ const TRACK_OFF = `(function(){function f(){var p=location.pathname;document.doc
 export function framed(res: Response, env: HqEnv, team: boolean, who = "", theme: Theme = "light"): Response {
   if (!team || !(res.headers.get("content-type") ?? "").includes("text/html")) return res;
   const out = new Response(res.body, res);
-  const hq = JSON.stringify(env.HQ_URL);
+  const hq = JSON.stringify([...new Set([env.HQ_URL, ...HQ_ORIGINS])]); // HQ on either host
   return new HTMLRewriter()
     .on("head", { element: e => {
       e.prepend(themeHead(theme), { html: true });
-      e.append(`<script>try{if(window.parent!==window)window.parent.postMessage({type:"forms:ready"},${hq})}catch(e){}</script>`, { html: true });
+      e.append(`<script>try{if(window.parent!==window)${hq}.forEach(function(o){window.parent.postMessage({type:"forms:ready"},o)})}catch(e){}</script>`, { html: true });
       e.append(`<script>window.mmTelemetryUser=${inline({ who: who.toLowerCase(), team: "" })};try{${TRACK_OFF}}catch(e){}</script>`, { html: true });
       e.append(`<script src="https://t.movesmethodtest.com/t.js" data-app="forms" async></script>`, { html: true });
     } })
