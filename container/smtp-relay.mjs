@@ -1,6 +1,17 @@
 // A tiny SMTP server on 127.0.0.1:2525 for Laravel's mailer: each message is posted as raw MIME to
 // http://mail.internal/send, which the Worker sends through Cloudflare Email Service (src/index.ts).
 import net from "node:net";
+import http from "node:http";
+
+// Cloudflare's /etc/hosts is read-only, so mail.internal has no address here: any address works, the Host header picks
+// the Worker's handler (outboundByHost).
+const post = (body) => new Promise((resolve, reject) => {
+  const req = http.request({ host: "203.0.113.1", port: 80, path: "/send", method: "POST",
+    headers: { host: "mail.internal", "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, (res) => {
+    let text = ""; res.on("data", (c) => (text += c)); res.on("end", () => resolve({ ok: res.statusCode < 300, status: res.statusCode, text }));
+  });
+  req.on("error", reject); req.end(body);
+});
 
 net.createServer((sock) => {
   let from = "", to = [], data = null;
@@ -16,9 +27,9 @@ net.createServer((sock) => {
         if (line !== ".") { data.push(line.startsWith("..") ? line.slice(1) : line); continue; }
         const raw = data.join("\r\n"); data = null;
         try {
-          const r = await fetch("http://mail.internal/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ from, to, raw }) });
+          const r = await post(JSON.stringify({ from, to, raw }));
           say(r.ok ? "250 queued" : `451 relay ${r.status}`);
-          if (!r.ok) console.error("[smtp-relay]", r.status, await r.text());
+          if (!r.ok) console.error("[smtp-relay]", r.status, r.text);
         } catch (e) { console.error("[smtp-relay]", e); say("451 relay failed"); }
         continue;
       }

@@ -45,6 +45,9 @@ export class OpnForm extends Container<Env> {
   // Kept awake (the */4 cron below pings it), so nobody waits for it to start; sleeps only if that stops.
   sleepAfter = "1h";
 
+  override onStop(p: { exitCode: number; reason: string }) { console.error("[container] stopped", JSON.stringify(p)); }
+  override onError(e: unknown) { console.error("[container] error", String(e)); throw e; }
+
   constructor(ctx: DurableObjectState<{}>, env: Env) {
     super(ctx, env);
     this.envVars = {
@@ -53,7 +56,7 @@ export class OpnForm extends Container<Env> {
       LOG_CHANNEL: "stderr", LOG_LEVEL: "warning",
       DB_CONNECTION: "pgsql", DATABASE_URL: env.DATABASE_URL,
       REDIS_HOST: "127.0.0.1", CACHE_DRIVER: "redis", CACHE_STORE: "redis", QUEUE_CONNECTION: "redis", SESSION_DRIVER: "redis",
-      MAIL_MAILER: "smtp", MAIL_HOST: "127.0.0.1", MAIL_PORT: "2525", MAIL_ENCRYPTION: "", MAIL_USERNAME: "", MAIL_PASSWORD: "",
+      MAIL_MAILER: "smtp", MAIL_HOST: "127.0.0.1", MAIL_PORT: "2525",
       MAIL_FROM_ADDRESS: env.MAIL_FROM, MAIL_FROM_NAME: env.MAIL_FROM_NAME,
       FILESYSTEM_DRIVER: "s3", AWS_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
       AWS_DEFAULT_REGION: "auto", AWS_BUCKET: env.R2_BUCKET, AWS_ENDPOINT: env.R2_ENDPOINT, AWS_USE_PATH_STYLE_ENDPOINT: "true",
@@ -78,7 +81,7 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
     if (url.origin !== env.WEB_ORIGIN) return Response.redirect(env.WEB_ORIGIN + url.pathname + url.search, 301);
-    const box = getContainer(env.FORMS, "main");
+    const box = getContainer(env.FORMS, "forms");
     // Laravel's rate limits key on the client IP (TRUSTED_PROXIES): pass the real one.
     req = new Request(req);
     req.headers.set("x-forwarded-for", req.headers.get("cf-connecting-ip") ?? "");
@@ -100,7 +103,7 @@ export default {
   async scheduled(c: ScheduledController, env: Env, ctx: ExecutionContext) {
     // Every 4 minutes: keeps the container and its database awake (Neon sleeps after 5 idle minutes).
     if (c.cron === KEEP_WARM)
-      ctx.waitUntil(getContainer(env.FORMS, "main").fetch(switchPort(new Request("http://container/api/healthcheck"), 8080))
+      ctx.waitUntil(getContainer(env.FORMS, "forms").fetch(switchPort(new Request("http://container/api/healthcheck"), 8080))
         .then(r => r.body?.cancel(), e => console.error("[warm]", e)));
   },
 };

@@ -49,4 +49,8 @@ RUN chmod +x /opt/forms/start.sh && rm -f /etc/nginx/http.d/default.conf.apk-new
  && mkdir -p storage/framework/sessions storage/framework/views storage/framework/cache/data storage/logs storage/app/public bootstrap/cache \
  && chown -R www-data:www-data storage bootstrap/cache
 EXPOSE 8080
+# php's image sets PHPIZE_DEPS with tabs in it (only for building extensions): a plain value for Cloudflare's runtime.
+ENV PHPIZE_DEPS=none
+# php-fpm's image stops with SIGQUIT; the whole app stops with TERM (start.sh).
+STOPSIGNAL SIGTERM
 ENTRYPOINT ["/opt/forms/start.sh"]
