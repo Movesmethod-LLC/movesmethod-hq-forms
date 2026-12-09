@@ -1,13 +1,66 @@
-From 5d306a57e1d4afe18805a30a9551ae90cbf34cdb Mon Sep 17 00:00:00 2001
+From 22fb2505a20192dbfe0121d465e9e39dcb021dd5 Mon Sep 17 00:00:00 2001
 From: Brahim HAMICHAN <98790932+brahimhamichan@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 02:47:38 +0000
 Subject: [PATCH] 0006 speed: keep each php-fpm worker's database connection
  (DB_PERSISTENT)
 
 ---
- api/config/database.php | 3 +++
- 1 file changed, 3 insertions(+)
+ api/app/Http/Kernel.php                       |  1 +
+ api/app/Http/Middleware/MovesServerTiming.php | 32 +++++++++++++++++++
+ api/config/database.php                       |  3 ++
+ 3 files changed, 36 insertions(+)
+ create mode 100644 api/app/Http/Middleware/MovesServerTiming.php
 
+diff --git a/api/app/Http/Kernel.php b/api/app/Http/Kernel.php
+index 6859372..98b4372 100644
+--- a/api/app/Http/Kernel.php
++++ b/api/app/Http/Kernel.php
+@@ -36,6 +36,7 @@ class Kernel extends HttpKernel
+      * @var array
+      */
+     protected $middleware = [
++        \App\Http\Middleware\MovesServerTiming::class,
+         //         \App\Http\Middleware\TrustHosts::class,
+         \App\Http\Middleware\TrustProxies::class,
+         DevCorsMiddleware::class,
+diff --git a/api/app/Http/Middleware/MovesServerTiming.php b/api/app/Http/Middleware/MovesServerTiming.php
+new file mode 100644
+index 0000000..b8b581b
+--- /dev/null
++++ b/api/app/Http/Middleware/MovesServerTiming.php
+@@ -0,0 +1,32 @@
++<?php
++
++namespace App\Http\Middleware;
++
++use Closure;
++use Illuminate\Database\Events\QueryExecuted;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\DB;
++
++/**
++ * Moves Method (0006 speed): a Server-Timing header on every API answer, so a slow page says where the time went
++ * (boot = PHP and Laravel before the first middleware, db = the request's queries and their count, app = everything after boot).
++ * Durations only, never values.
++ */
++class MovesServerTiming
++{
++    public function handle(Request $request, Closure $next)
++    {
++        $t0 = microtime(true);
++        $n = 0;
++        $dbMs = 0.0;
++        DB::listen(function (QueryExecuted $e) use (&$n, &$dbMs) {
++            $n++;
++            $dbMs += $e->time;
++        });
++        $response = $next($request);
++        $boot = defined('LARAVEL_START') ? ($t0 - LARAVEL_START) * 1000 : 0;
++        $app = (microtime(true) - $t0) * 1000;
++        $response->headers->set('Server-Timing', sprintf('boot;dur=%.1f, db;dur=%.1f;desc="%d queries", app;dur=%.1f', $boot, $dbMs, $n, $app));
++        return $response;
++    }
++}
 diff --git a/api/config/database.php b/api/config/database.php
 index af59420..e1bf202 100644
 --- a/api/config/database.php

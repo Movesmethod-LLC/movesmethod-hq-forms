@@ -15,7 +15,9 @@
   // Cloudflare Email Service; login.movesmethodtest.com is HQ's onboarded sending domain.
   "send_email": [{ "name": "EMAIL" }],
   // Sign-in through Moves HQ (src/hq.ts): HQ's FormsRpc entrypoint, reachable only over this binding.
-  "services": [{ "binding": "HQ_RPC", "service": "movesmethod-hq", "entrypoint": "FormsRpc" }],
+  "services": [{ "binding": "HQ_RPC", "service": "movesmethod-hq", "entrypoint": "FormsRpc" },
+    // Send to Hiring (src/hiring.ts): Hiring adds the candidate as the form's owner.
+    { "binding": "HIRING", "service": "movesmethod-ats", "entrypoint": "FormsHiringRpc" }],
   "vars": {
     "WEB_ORIGIN": "https://forms.movesmethodtest.com",
     "HQ_URL": "https://hq.movesmethodtest.com",

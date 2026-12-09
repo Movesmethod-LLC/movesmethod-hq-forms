@@ -8,6 +8,7 @@ import { Container, switchPort } from "@cloudflare/containers";
 import PostalMime from "postal-mime";
 import { framed, gate, type HqEnv } from "./hq";
 import { CSS_PATH, HQ_CSS, themeCookie, themeOf } from "./theme";
+import { fromContainer, type HiringRpc, jobsRoute } from "./hiring";
 import { containerPoints, outcomeOf, point, routeOf, skipPoint, sourceOf, timed, type TelemetryEnv } from "./telemetry";
 
 export { ContainerProxy } from "@cloudflare/containers";
@@ -15,6 +16,8 @@ export { ContainerProxy } from "@cloudflare/containers";
 interface Env extends HqEnv, TelemetryEnv {
   FORMS: DurableObjectNamespace<OpnForm>;
   EMAIL: SendEmail;
+  /** Hiring's FormsHiringRpc (src/hiring.ts). */
+  HIRING?: HiringRpc;
   MAIL_FROM: string;
   MAIL_FROM_NAME: string;
   R2_ENDPOINT: string;
@@ -94,6 +97,7 @@ async function served(env: Env, name: string, run: () => Promise<Response>): Pro
 OpnForm.outboundByHost = {
   "mail.internal": (req: Request, env: Env) => served(env, "email:send", () => mail(req, env)),
   "telemetry.internal": (req: Request, env: Env) => containerPoints(env, req), // the app's own points (patches/0005)
+  "hq.internal": (req: Request, env: Env) => served(env, "hiring:addApplicant", () => fromContainer(req, env.HIRING)), // Send to Hiring (patches/0007)
 };
 
 const KEEP_WARM = "*/4 * * * *";
@@ -170,6 +174,7 @@ async function handle(req: Request, env: Env, seen: { who: string }): Promise<Re
   const g = await gate(req, { ...env, HQ_RPC: timedRpc(env) }, url, mint);
   seen.who = g.who ?? "";
   if ("res" in g) return g.res;
+  if (url.pathname === "/_moves/hiring/jobs" && g.team) return jobsRoute(g.who ?? "", env.HIRING);
   const { theme, fromUrl } = themeOf(url, req.headers.get("cookie"));
   let res = framed(await container.fetch(switchPort(req, 8080)), env, g.team, g.who, theme);
   const cookies = [g.setCookie, fromUrl && g.team && themeCookie(theme)].filter((c): c is string => !!c);
