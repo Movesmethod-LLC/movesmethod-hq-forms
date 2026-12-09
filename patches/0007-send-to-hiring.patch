@@ -1,4 +1,4 @@
-From 78d650ae8db05dc392d02667b2bb864d33ae9082 Mon Sep 17 00:00:00 2001
+From 39cd5ae0bf1d9d8962df24455587c3db4409c242 Mon Sep 17 00:00:00 2001
 From: Brahim HAMICHAN <98790932+brahimhamichan@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 02:57:30 +0000
 Subject: [PATCH] 0007 hiring: Send to Hiring integration (a submission becomes
@@ -169,7 +169,7 @@ index 0000000..c5a55de
 +});
 diff --git a/client/components/open/integrations/MovesHiringIntegration.vue b/client/components/open/integrations/MovesHiringIntegration.vue
 new file mode 100644
-index 0000000..4052e01
+index 0000000..98879d3
 --- /dev/null
 +++ b/client/components/open/integrations/MovesHiringIntegration.vue
 @@ -0,0 +1,96 @@
@@ -180,7 +180,7 @@ index 0000000..4052e01
 +    :form="form"
 +  >
 +    <p class="text-sm text-neutral-500 mt-2">
-+      Each answer becomes a candidate on the job, with every answer in a note. Added as you, in Moves HQ Hiring.
++      Each submission becomes a candidate on this job, with every answer in a note on their profile. Added as you, in Moves HQ Hiring.
 +    </p>
 +    <p
 +      v-if="error"
