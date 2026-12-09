@@ -64,6 +64,7 @@ written by the Worker (`src/telemetry.ts`):
 | 0005-telemetry | `MovesTelemetryServiceProvider`: outside calls, slow or failed queries, queue jobs and scheduled tasks posted to the Worker (README "Telemetry"); on only when `MOVES_TELEMETRY_SINK` is set. Tests: `api/tests/Unit/Moves/MovesTelemetryTest.php`. |
 | 0006-speed | `config/database.php`: each php-fpm worker keeps its database connection (`DB_PERSISTENT`) instead of a new TLS one to Neon per request. Each query is one round trip (`PGSQL_ATTR_DISABLE_PREPARES`), not three: prepare, execute and deallocate were ~90 ms a query from Dublin to Frankfurt. `MovesServerTiming`: a `Server-Timing` header on every answer (boot, db with its query count, app), durations only. |
 | 0007-send-to-hiring | The "Send to Hiring" integration (`MovesHiringIntegration`, section "Moves HQ"): each submission becomes a candidate on the picked Hiring job (README "Hiring"). Tests: `api/tests/Unit/Moves/MovesHiringIntegrationTest.php`. |
+| 0008-hiring-forms | `HiringFormsController` (`POST /api/moves/hiring-forms`, signed like hq-session): a Hiring job's forms (list, link, unlink) for Moves HQ Hiring (README "Forms in any app"). Tests: `api/tests/Feature/Moves/HiringFormsTest.php`. |
 
 To change OpnForm: clone it at the pinned commit (see `Dockerfile`), `git apply patches/*.patch`, commit your change,
 `git format-patch -1 --binary` it into `patches/` with the next number, and add it here.
@@ -99,3 +100,25 @@ gets the note). The app posts to `http://hq.internal/hiring/applicant` (an outbo
 hands it to Hiring over the `HIRING` service binding (movesmethod-hq-ats `FormsHiringRpc`), acting as the form's owner,
 who must have Hiring in HQ. The job picker reads `GET /_moves/hiring/jobs` (team pages only). Another HQ app plugs in the
 same way: a binding, a route for its choices, a path on `hq.internal`, an integration in a patch.
+
+## Forms in any app (`src/embed.ts`, `src/hiringForms.ts`)
+
+Any Moves app makes, edits and shows forms without opening Forms, with one script:
+
+```html
+<script src="https://forms.movesmethodtest.com/_moves/embed.js"></script>
+<script>
+  MovesForms.open({ onSaved: form => save(form.slug) });   // new form in an overlay; form = { id, slug, title, url }
+  MovesForms.open({ form: "closer-x1", onClose: reload });  // edit one
+  MovesForms.embed("#apply", "closer-x1");                  // a form to fill in, sized to its content
+</script>
+```
+
+The overlay is the Forms editor in a frame: the person signs in through HQ as anywhere else (same site, so their Forms
+session carries over), and it needs the Forms tool in HQ. It closes when the form is saved (OpenForm's own editor
+event), on its Back button, Escape or ×. `theme` ("light" or "dark") follows the page's `dark` class otherwise.
+
+**Hiring** uses it on each job (Application forms tab, movesmethod-hq-ats): "Create form" opens the overlay, and the
+saved form is connected to the job (its Send to Hiring) over the `FORMS` binding's `HiringFormsRpc`: `forms(jobId)`,
+`link(email, formId, jobId, jobTitle)`, `unlink(email, formId, jobId)`, answered by patch 0008 from inside the
+container. Another app that wants its own connection adds an integration (0007 is the model) and an RPC like this one.
