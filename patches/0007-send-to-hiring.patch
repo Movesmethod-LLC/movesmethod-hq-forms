@@ -1,0 +1,300 @@
+From 4cf6d897cb648d2ce9f6f2efa21cc106cbe8250f Mon Sep 17 00:00:00 2001
+From: Brahim HAMICHAN <98790932+brahimhamichan@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 02:57:30 +0000
+Subject: [PATCH] 0007 hiring: Send to Hiring integration (a submission becomes
+ a Moves HQ Hiring candidate, answers in a note)
+
+---
+ .../Handlers/MovesHiringIntegration.php       | 96 +++++++++++++++++++
+ api/resources/data/forms/integrations.json    |  7 ++
+ .../Unit/Moves/MovesHiringIntegrationTest.php | 25 +++++
+ .../integrations/MovesHiringIntegration.vue   | 96 +++++++++++++++++++
+ .../components/useComponentRegistry.js        |  1 +
+ client/data/forms/integrations.json           |  7 ++
+ 6 files changed, 232 insertions(+)
+ create mode 100644 api/app/Integrations/Handlers/MovesHiringIntegration.php
+ create mode 100644 api/tests/Unit/Moves/MovesHiringIntegrationTest.php
+ create mode 100644 client/components/open/integrations/MovesHiringIntegration.vue
+
+diff --git a/api/app/Integrations/Handlers/MovesHiringIntegration.php b/api/app/Integrations/Handlers/MovesHiringIntegration.php
+new file mode 100644
+index 0000000..f55c153
+--- /dev/null
++++ b/api/app/Integrations/Handlers/MovesHiringIntegration.php
+@@ -0,0 +1,96 @@
++<?php
++
++namespace App\Integrations\Handlers;
++
++use App\Models\Forms\Form;
++use App\Service\Forms\FormSubmissionFormatter;
++use Illuminate\Support\Facades\Http;
++
++/**
++ * Moves: "Send to Hiring". Each submission becomes a candidate on a Moves HQ Hiring job, added as the form's owner,
++ * with every answer in a note (files as links). The request goes to the Worker in front of this app
++ * (http://hq.internal, reached at a fixed address because the container's /etc/hosts is read-only), which hands it to
++ * Hiring over its service binding (movesmethod-hq-forms src/hiring.ts).
++ */
++class MovesHiringIntegration extends AbstractIntegrationHandler
++{
++    public static function getValidationRules(?Form $form): array
++    {
++        return [
++            'job_id' => 'required|integer|min:1',
++            'job_title' => 'nullable|string|max:200',
++            'email_field' => 'nullable|string|max:100',
++            'name_field' => 'nullable|string|max:100',
++            'phone_field' => 'nullable|string|max:100',
++        ];
++    }
++
++    protected function shouldRun(): bool
++    {
++        return !empty($this->integrationData->job_id) && parent::shouldRun();
++    }
++
++    /** The field the settings picked, else the first of that type (email, phone) or the first text field named like a name. */
++    public static function pickField(array $properties, ?string $chosen, string $kind): ?array
++    {
++        $byId = collect($properties)->keyBy('id');
++        if ($chosen && $byId->has($chosen)) {
++            return $byId->get($chosen);
++        }
++        return collect($properties)->first(function ($p) use ($kind) {
++            $type = $p['type'] ?? '';
++            return match ($kind) {
++                'email' => $type === 'email',
++                'phone' => $type === 'phone_number',
++                default => $type === 'text' && preg_match('/\bname\b/i', $p['name'] ?? ''),
++            };
++        });
++    }
++
++    public static function splitName(string $name): array
++    {
++        $parts = preg_split('/\s+/', trim($name), -1, PREG_SPLIT_NO_EMPTY) ?: [];
++        return [$parts[0] ?? '-', count($parts) > 1 ? implode(' ', array_slice($parts, 1)) : '-'];
++    }
++
++    public static function applicantFrom(Form $form, array $submission, object $settings): array
++    {
++        $properties = $form->properties ?? [];
++        $formatter = (new FormSubmissionFormatter($form, $submission))->outputStringsOnly()->useSignedUrlForFiles();
++        $answers = [];
++        foreach ($formatter->getFieldsWithValue() as $field) {
++            if (($field['hidden'] ?? false) || $field['value'] === null || $field['value'] === '') {
++                continue;
++            }
++            $answers[] = ['question' => (string) $field['name'], 'answer' => is_array($field['value']) ? implode("\n", $field['value']) : (string) $field['value']];
++        }
++        $value = fn (?array $p) => $p ? trim((string) (is_array($submission[$p['id']] ?? null) ? implode(' ', $submission[$p['id']]) : ($submission[$p['id']] ?? ''))) : '';
++        [$first, $last] = self::splitName($value(self::pickField($properties, $settings->name_field ?? null, 'name')));
++        return [
++            'firstName' => $first,
++            'lastName' => $last,
++            'email' => $value(self::pickField($properties, $settings->email_field ?? null, 'email')),
++            'phone' => $value(self::pickField($properties, $settings->phone_field ?? null, 'phone')),
++            'form' => $form->title,
++            'answers' => $answers,
++        ];
++    }
++
++    protected function getWebhookData(): array
++    {
++        return [
++            'owner' => $this->form->creator?->email,
++            'jobId' => (int) $this->integrationData->job_id,
++            'applicant' => self::applicantFrom($this->form, $this->submissionData, $this->integrationData),
++        ];
++    }
++
++    public function handle(): void
++    {
++        if (!$this->shouldRun()) {
++            return;
++        }
++        Http::throw()->timeout(30)->withHeaders(['Host' => 'hq.internal', 'Accept' => 'application/json'])
++            ->post('http://203.0.113.1/hiring/applicant', $this->getWebhookData());
++    }
++}
+diff --git a/api/resources/data/forms/integrations.json b/api/resources/data/forms/integrations.json
+index 8e07e61..fd7111a 100644
+--- a/api/resources/data/forms/integrations.json
++++ b/api/resources/data/forms/integrations.json
+@@ -1,4 +1,11 @@
+ {
++  "moves_hiring": {
++    "name": "Send to Hiring",
++    "icon": "heroicons:user-plus",
++    "section_name": "Moves HQ",
++    "file_name": "MovesHiringIntegration",
++    "required_tier": "free"
++  },
+   "email": {
+     "name": "Email Notification",
+     "icon": "heroicons:envelope-20-solid",
+diff --git a/api/tests/Unit/Moves/MovesHiringIntegrationTest.php b/api/tests/Unit/Moves/MovesHiringIntegrationTest.php
+new file mode 100644
+index 0000000..c5a55de
+--- /dev/null
++++ b/api/tests/Unit/Moves/MovesHiringIntegrationTest.php
+@@ -0,0 +1,25 @@
++<?php
++
++use App\Integrations\Handlers\MovesHiringIntegration as H;
++
++// Moves (0007-hiring): which answers become the candidate's name, email and phone.
++$props = [
++    ['id' => 'a', 'name' => 'Full name', 'type' => 'text'],
++    ['id' => 'b', 'name' => 'Email', 'type' => 'email'],
++    ['id' => 'c', 'name' => 'Mobile', 'type' => 'phone_number'],
++    ['id' => 'd', 'name' => 'Work email', 'type' => 'email'],
++];
++
++it('uses the chosen field, else the first of its kind', function () use ($props) {
++    expect(H::pickField($props, 'd', 'email')['id'])->toBe('d');
++    expect(H::pickField($props, null, 'email')['id'])->toBe('b');
++    expect(H::pickField($props, 'gone', 'phone')['id'])->toBe('c');
++    expect(H::pickField($props, null, 'name')['id'])->toBe('a');
++    expect(H::pickField([['id' => 'x', 'name' => 'Company', 'type' => 'text']], null, 'name'))->toBeNull();
++});
++
++it('splits a name into first and last', function () {
++    expect(H::splitName('Test  Applicant Jr'))->toBe(['Test', 'Applicant Jr']);
++    expect(H::splitName('Cher'))->toBe(['Cher', '-']);
++    expect(H::splitName(''))->toBe(['-', '-']);
++});
+diff --git a/client/components/open/integrations/MovesHiringIntegration.vue b/client/components/open/integrations/MovesHiringIntegration.vue
+new file mode 100644
+index 0000000..4052e01
+--- /dev/null
++++ b/client/components/open/integrations/MovesHiringIntegration.vue
+@@ -0,0 +1,96 @@
++<template>
++  <IntegrationWrapper
++    v-model="props.integrationData"
++    :integration="props.integration"
++    :form="form"
++  >
++    <p class="text-sm text-neutral-500 mt-2">
++      Each answer becomes a candidate on the job, with every answer in a note. Added as you, in Moves HQ Hiring.
++    </p>
++    <p
++      v-if="error"
++      class="text-sm text-red-600 mt-4"
++    >
++      {{ error }}
++    </p>
++    <select-input
++      :form="integrationData"
++      name="data.job_id"
++      class="mt-4"
++      label="Hiring job"
++      :options="jobOptions"
++      :loading="loading"
++      :searchable="true"
++      required
++      @update:model-value="onJob"
++    />
++    <select-input
++      :form="integrationData"
++      name="data.email_field"
++      class="mt-4"
++      label="Applicant's email"
++      :options="fieldOptions"
++      help="Empty: the form's first email question"
++      clearable
++    />
++    <select-input
++      :form="integrationData"
++      name="data.name_field"
++      class="mt-4"
++      label="Applicant's name"
++      :options="fieldOptions"
++      help="Empty: the first question with “name” in it"
++      clearable
++    />
++    <select-input
++      :form="integrationData"
++      name="data.phone_field"
++      class="mt-4"
++      label="Applicant's phone"
++      :options="fieldOptions"
++      help="Optional"
++      clearable
++    />
++  </IntegrationWrapper>
++</template>
++
++<script setup>
++import IntegrationWrapper from "./components/IntegrationWrapper.vue"
++
++const props = defineProps({
++  integration: { type: Object, required: true },
++  form: { type: Object, required: true },
++  integrationData: { type: Object, required: true },
++  formIntegrationId: { type: Number, required: false, default: null },
++})
++
++const jobs = ref([])
++const loading = ref(true)
++const error = ref(null)
++
++// The signed-in person's Hiring jobs, from the Worker in front of this app (movesmethod-hq-forms src/hiring.ts).
++onMounted(async () => {
++  try {
++    const res = await fetch("/_moves/hiring/jobs", { credentials: "same-origin", headers: { accept: "application/json" } })
++    const body = await res.json().catch(() => ({}))
++    if (!res.ok || body.error) {
++      error.value = body.error === "no_access" ? "You don't have Hiring in Moves HQ." : "Couldn't load your Hiring jobs. Try again in a moment."
++    } else {
++      jobs.value = body.jobs ?? []
++    }
++  } catch {
++    error.value = "Couldn't load your Hiring jobs. Try again in a moment."
++  } finally {
++    loading.value = false
++  }
++})
++
++const jobOptions = computed(() => jobs.value.map((j) => ({ name: j.status === "published" ? j.title : `${j.title} (${j.status})`, value: j.id })))
++const fieldOptions = computed(() => (props.form?.properties ?? [])
++  .filter((p) => !p.type?.startsWith("nf-"))
++  .map((p) => ({ name: p.name, value: p.id })))
++
++const onJob = (id) => {
++  props.integrationData.data.job_title = jobs.value.find((j) => j.id === id)?.title ?? null
++}
++</script>
+diff --git a/client/composables/components/useComponentRegistry.js b/client/composables/components/useComponentRegistry.js
+index 4d40673..c006b8d 100644
+--- a/client/composables/components/useComponentRegistry.js
++++ b/client/composables/components/useComponentRegistry.js
+@@ -1,6 +1,7 @@
+ import { defineAsyncComponent } from 'vue'
+ 
+ const integrationRegistry = new Map([
++  ['moves_hiring', () => import('~/components/open/integrations/MovesHiringIntegration.vue')],
+   ['webhook', () => import('~/components/open/integrations/WebhookIntegration.vue')],
+   ['email', () => import('~/components/open/integrations/EmailIntegration.vue')],
+   ['slack', () => import('~/components/open/integrations/SlackIntegration.vue')],
+diff --git a/client/data/forms/integrations.json b/client/data/forms/integrations.json
+index 8e07e61..fd7111a 100644
+--- a/client/data/forms/integrations.json
++++ b/client/data/forms/integrations.json
+@@ -1,4 +1,11 @@
+ {
++  "moves_hiring": {
++    "name": "Send to Hiring",
++    "icon": "heroicons:user-plus",
++    "section_name": "Moves HQ",
++    "file_name": "MovesHiringIntegration",
++    "required_tier": "free"
++  },
+   "email": {
+     "name": "Email Notification",
+     "icon": "heroicons:envelope-20-solid",
+-- 
+2.43.0
+

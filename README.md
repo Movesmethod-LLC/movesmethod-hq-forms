@@ -62,7 +62,8 @@ written by the Worker (`src/telemetry.ts`):
 | 0003-branding | The name "Moves Forms" and our icon (favicon, logo). |
 | 0004-voice-and-video-recording | Two new question types, **Voice recording** and **Video recording**: the respondent records in the browser (or uploads a file), with a max length and size per question; the file uploads like a file answer and plays inline in submissions. Server checks the type (audio/video), one file, the size. Tests: `api/tests/Feature/Forms/MediaRecordingSubmissionTest.php`, `client/test/nuxt/recording-input.spec.ts`. |
 | 0005-telemetry | `MovesTelemetryServiceProvider`: outside calls, slow or failed queries, queue jobs and scheduled tasks posted to the Worker (README "Telemetry"); on only when `MOVES_TELEMETRY_SINK` is set. Tests: `api/tests/Unit/Moves/MovesTelemetryTest.php`. |
-| 0006-speed | `config/database.php`: each php-fpm worker keeps its database connection (`DB_PERSISTENT`) instead of a new TLS one to Neon per request. |
+| 0006-speed | `config/database.php`: each php-fpm worker keeps its database connection (`DB_PERSISTENT`) instead of a new TLS one to Neon per request. `MovesServerTiming`: a `Server-Timing` header on every answer (boot, db with its query count, app), durations only. |
+| 0007-send-to-hiring | The "Send to Hiring" integration (`MovesHiringIntegration`, section "Moves HQ"): each submission becomes a candidate on the picked Hiring job (README "Hiring"). Tests: `api/tests/Unit/Moves/MovesHiringIntegrationTest.php`. |
 
 To change OpnForm: clone it at the pinned commit (see `Dockerfile`), `git apply patches/*.patch`, commit your change,
 `git format-patch -1 --binary` it into `patches/` with the next number, and add it here.
@@ -88,3 +89,13 @@ npx wrangler deploy --secrets-file ~/.config/movesmethod/forms/secrets.json
   Frankfurt; PHP has opcache on and keeps its database connections (0006); built files are cached at the edge.
 - Team pages get HQ's font (Lato), its green for OpnForm's blue and HQ's dark mode (`src/theme.ts`): HQ frames the app with
   `?theme=light|dark`, kept in the `hq_theme` cookie. Forms respondents fill in are never changed.
+
+## Hiring (`src/hiring.ts`, patch 0007)
+
+A form's Integrations › **Send to Hiring** (section "Moves HQ") picks one of your open Hiring jobs and, optionally, which
+questions hold the email, name and phone (else the first email, name-like and phone questions). Each submission then
+becomes a candidate on that job, with every answer in a note on their profile (an existing candidate with the same email
+gets the note). The app posts to `http://hq.internal/hiring/applicant` (an outbound handler, like telemetry); the Worker
+hands it to Hiring over the `HIRING` service binding (movesmethod-hq-ats `FormsHiringRpc`), acting as the form's owner,
+who must have Hiring in HQ. The job picker reads `GET /_moves/hiring/jobs` (team pages only). Another HQ app plugs in the
+same way: a binding, a route for its choices, a path on `hq.internal`, an integration in a patch.

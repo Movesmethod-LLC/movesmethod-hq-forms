@@ -7,7 +7,7 @@
 export type Theme = "light" | "dark";
 export const THEME_COOKIE = "hq_theme";
 /** Bump when HQ_CSS changes: browsers keep it a year. */
-export const CSS_PATH = "/_moves/hq.v1.css";
+export const CSS_PATH = "/_moves/hq.v2.css";
 
 /** ?theme= from HQ wins, then the cookie, else light. Anything else is ignored. */
 export function themeOf(url: URL, cookie: string | null): { theme: Theme; fromUrl: boolean } {
@@ -34,7 +34,7 @@ const neutral = (r: Record<number, string>) => `${ramp("ui-color-neutral", r)};$
 
 export const HQ_CSS = `
 html.hq{${ramp("color-blue", GREEN)};--ui-radius:.375rem}
-html.hq #app,html.hq body{font-family:Lato,"Helvetica Neue",Arial,ui-sans-serif,system-ui,sans-serif!important}
+@layer hq{html.hq #app,html.hq body{font-family:Lato,"Helvetica Neue",Arial,ui-sans-serif,system-ui,sans-serif!important}}
 html.hq-dark{color-scheme:dark;${ramp("color-blue", GREEN_DARK)};${neutral(NEUTRAL_DARK)};--color-white:#1A1D21;--color-black:#F8F8F8;
 --ui-bg:#1A1D21;--ui-bg-muted:#222529;--ui-bg-elevated:#222529;--ui-bg-accented:#2C2F33;--ui-bg-inverted:#F8F8F8;
 --ui-text:#D1D2D3;--ui-text-highlighted:#F8F8F8;--ui-text-muted:#ABABAD;--ui-text-dimmed:#8E8F92;--ui-text-toned:#D1D2D3;--ui-text-inverted:#1A1D21;
