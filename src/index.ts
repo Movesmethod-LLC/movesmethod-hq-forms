@@ -9,6 +9,7 @@ import PostalMime from "postal-mime";
 import { framed, gate, type HqEnv } from "./hq";
 import { CSS_PATH, HQ_CSS, themeCookie, themeOf } from "./theme";
 import { fromContainer, type HiringRpc, jobsRoute } from "./hiring";
+import { steady } from "./steady";
 import { containerPoints, outcomeOf, point, routeOf, skipPoint, sourceOf, timed, type TelemetryEnv } from "./telemetry";
 
 export { ContainerProxy } from "@cloudflare/containers";
@@ -161,7 +162,7 @@ async function handle(req: Request, env: Env, seen: { who: string }): Promise<Re
   if (url.pathname === CSS_PATH)
     return new Response(HQ_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" } });
   const container = box(env);
-  if (req.method === "GET" && isBuilt(url.pathname)) return cached(req, () => container.fetch(switchPort(req, 8080)));
+  if (req.method === "GET" && isBuilt(url.pathname)) return cached(req, () => steady("GET", () => container.fetch(switchPort(req, 8080))));
   // Laravel's rate limits key on the client IP (TRUSTED_PROXIES): pass the real one.
   req = new Request(req);
   req.headers.set("x-forwarded-for", req.headers.get("cf-connecting-ip") ?? "");
@@ -176,7 +177,7 @@ async function handle(req: Request, env: Env, seen: { who: string }): Promise<Re
   if ("res" in g) return g.res;
   if (url.pathname === "/_moves/hiring/jobs" && g.team) return jobsRoute(g.who ?? "", env.HIRING);
   const { theme, fromUrl } = themeOf(url, req.headers.get("cookie"));
-  let res = framed(await container.fetch(switchPort(req, 8080)), env, g.team, g.who, theme);
+  let res = framed(await steady(req.method, () => container.fetch(switchPort(req, 8080))), env, g.team, g.who, theme);
   const cookies = [g.setCookie, fromUrl && g.team && themeCookie(theme)].filter((c): c is string => !!c);
   if (cookies.length) {
     res = new Response(res.body, res);
