@@ -93,8 +93,8 @@ export function signInUrl(env: HqEnv, next: string) {
 
 /** Pages anyone may open: a form (/forms/<slug>, also embedded on our sites), Nuxt's files and static files. */
 export const isPublicPage = (path: string) =>
-  /^\/forms\/[^/]+\/?$/.test(path) && path !== "/forms/create" && path !== "/forms/create/"
-  || path.startsWith("/_nuxt/") || path.startsWith("/_fonts/") || path.startsWith("/img/") || path.startsWith("/forms/assets/")
+  /^\/forms\/[^/]+\/?(_payload\.json)?$/.test(path) && !/^\/forms\/create\b/.test(path)
+  || ["/_nuxt/", "/_i18n/", "/__nuxt_island/", "/_fonts/", "/img/", "/forms/assets/"].some(p => path.startsWith(p))
   || /^\/[^/]+\.(png|svg|ico|avif|webp|jpg|txt|xml|webmanifest|js|css|json)$/.test(path);
 
 /** OpnForm's own sign-up and sign-in calls: off (HQ signs people in). /api/login stays for PASSWORD_SIGNIN. */
