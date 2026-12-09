@@ -5,11 +5,14 @@
    the SMTP relay (container/smtp-relay.mjs), sent through Cloudflare Email Service, and telemetry.internal: the
    container's own telemetry points (patches/0005). Telemetry: README "Telemetry". */
 import { Container, switchPort } from "@cloudflare/containers";
+import { WorkerEntrypoint } from "cloudflare:workers";
 import PostalMime from "postal-mime";
 import { framed, gate, type HqEnv } from "./hq";
 import { CSS_PATH, HQ_CSS, themeCookie, themeOf } from "./theme";
 import { fromContainer, type HiringRpc, jobsRoute } from "./hiring";
 import { steady } from "./steady";
+import { askApp } from "./hiringForms";
+import { EMBED_PATH, embedScript } from "./embed";
 import { containerPoints, outcomeOf, point, routeOf, skipPoint, sourceOf, timed, type TelemetryEnv } from "./telemetry";
 
 export { ContainerProxy } from "@cloudflare/containers";
@@ -112,6 +115,17 @@ const timedRpc = (env: Env): HqEnv["HQ_RPC"] => {
   };
 };
 
+/** Moves HQ Hiring's view of a job's forms (src/hiringForms.ts, patches/0008): reachable only over Hiring's FORMS binding. */
+export class HiringFormsRpc extends WorkerEntrypoint<Env> {
+  private ask(name: string, who: string, a: Parameters<typeof askApp>[2]) {
+    const c = box(this.env);
+    return timed(this.env, { kind: "fn", name: `rpc:hiringForms.${name}`, who }, () => askApp(this.env.HQ_SESSION_SECRET, req => c.fetch(switchPort(req, 8080)), a));
+  }
+  forms(jobId: number) { return this.ask("forms", "", { action: "list", jobId }); }
+  link(email: string, formId: number, jobId: number, jobTitle: string) { return this.ask("link", email, { action: "link", email, formId, jobId, jobTitle }); }
+  unlink(email: string, formId: number, jobId: number) { return this.ask("unlink", email, { action: "unlink", email, formId, jobId }); }
+}
+
 /* Telemetry: one `fn` point per request a person, respondent or service makes, by route without ids, slugs or query,
    with who (the HQ pass); not for built files (skipPoint). */
 export default {
@@ -159,6 +173,8 @@ async function cached(req: Request, load: () => Promise<Response>): Promise<Resp
 async function handle(req: Request, env: Env, seen: { who: string }): Promise<Response> {
   const url = new URL(req.url);
   if (url.origin !== env.WEB_ORIGIN) return Response.redirect(env.WEB_ORIGIN + url.pathname + url.search, 301);
+  if (url.pathname === EMBED_PATH)
+    return new Response(embedScript(env.WEB_ORIGIN), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=300", "access-control-allow-origin": "*" } });
   if (url.pathname === CSS_PATH)
     return new Response(HQ_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" } });
   const container = box(env);

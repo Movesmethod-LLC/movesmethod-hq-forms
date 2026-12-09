@@ -1,0 +1,190 @@
+From bf438f0be8d5c7c20509523132c2b50d1f052a1f Mon Sep 17 00:00:00 2001
+From: Brahim HAMICHAN <98790932+brahimhamichan@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 03:52:14 +0000
+Subject: [PATCH] 0008 hiring forms: a Hiring job's forms (list, link, unlink)
+ for Moves HQ Hiring, signed like hq-session
+
+---
+ .../Moves/HiringFormsController.php           | 101 ++++++++++++++++++
+ api/routes/api.php                            |   2 +
+ api/tests/Feature/Moves/HiringFormsTest.php   |  47 ++++++++
+ 3 files changed, 150 insertions(+)
+ create mode 100644 api/app/Http/Controllers/Moves/HiringFormsController.php
+ create mode 100644 api/tests/Feature/Moves/HiringFormsTest.php
+
+diff --git a/api/app/Http/Controllers/Moves/HiringFormsController.php b/api/app/Http/Controllers/Moves/HiringFormsController.php
+new file mode 100644
+index 0000000..0219854
+--- /dev/null
++++ b/api/app/Http/Controllers/Moves/HiringFormsController.php
+@@ -0,0 +1,101 @@
++<?php
++
++namespace App\Http\Controllers\Moves;
++
++use App\Http\Controllers\Controller;
++use App\Models\Forms\Form;
++use App\Models\Integration\FormIntegration;
++use App\Models\User;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++
++/**
++ * Moves (0008-hiring-forms): a Hiring job's forms, for Moves HQ Hiring (repo movesmethod-hq-ats). Its Worker reaches the
++ * Forms Worker over a service binding (HiringFormsRpc), which asks here from inside the container, signed with
++ * HQ_SESSION_SECRET (HMAC-SHA256 over "hiring-forms\n<action>\n<email>\n<job_id>\n<form_id>\n<at ms>", at most a minute old).
++ *   list    the forms whose active "Send to Hiring" (0007) points at the job
++ *   link    connects a form to the job (its Send to Hiring), as someone in the form's workspace
++ *   unlink  removes that connection
++ */
++class HiringFormsController extends Controller
++{
++    public const INTEGRATION = 'moves_hiring';
++
++    public function handle(Request $request): JsonResponse
++    {
++        $secret = (string) config('services.moves.hq_session_secret');
++        $action = (string) $request->input('action');
++        $email = strtolower(trim((string) $request->input('email')));
++        $jobId = (int) $request->input('job_id');
++        $formId = (int) $request->input('form_id');
++        $at = (int) $request->input('at');
++        $signed = hash_hmac('sha256', "hiring-forms\n{$action}\n{$request->input('email')}\n{$request->input('job_id')}\n{$request->input('form_id')}\n{$at}", $secret);
++
++        if ($secret === '' || !hash_equals($signed, (string) $request->header('x-hq-signature'))) {
++            return response()->json(['error' => 'bad_signature'], 401);
++        }
++        if (abs((int) (microtime(true) * 1000) - $at) > 60_000) {
++            return response()->json(['error' => 'expired'], 401);
++        }
++        if ($jobId <= 0) {
++            return response()->json(['error' => 'bad_request'], 422);
++        }
++
++        if ($action === 'list') {
++            return response()->json(['forms' => self::formsFor($jobId)]);
++        }
++        if (!in_array($action, ['link', 'unlink'], true)) {
++            return response()->json(['error' => 'bad_request'], 422);
++        }
++
++        $form = Form::find($formId);
++        $user = User::whereRaw('lower(email) = ?', [$email])->first();
++        if (!$form || !$user || !$user->workspaces()->where('workspaces.id', $form->workspace_id)->exists()) {
++            return response()->json(['error' => 'no_access'], 403);
++        }
++
++        $existing = self::integrationsOf($form)->filter(fn ($i) => (int) ($i->data->job_id ?? 0) === $jobId);
++        if ($action === 'unlink') {
++            $existing->each->delete();
++            return response()->json(['ok' => true]);
++        }
++        if ($existing->isEmpty()) {
++            FormIntegration::create([
++                'form_id' => $form->id,
++                'status' => FormIntegration::STATUS_ACTIVE,
++                'integration_id' => self::INTEGRATION,
++                'data' => ['job_id' => $jobId, 'job_title' => mb_substr(trim((string) $request->input('job_title')), 0, 200)],
++            ]);
++        } else {
++            $existing->each(fn ($i) => $i->status === FormIntegration::STATUS_ACTIVE ?: $i->update(['status' => FormIntegration::STATUS_ACTIVE]));
++        }
++        return response()->json(['forms' => self::formsFor($jobId)]);
++    }
++
++    private static function integrationsOf(Form $form)
++    {
++        return FormIntegration::where('form_id', $form->id)->where('integration_id', self::INTEGRATION)->get();
++    }
++
++    /** Newest first; deleted forms are left out (soft deletes). */
++    public static function formsFor(int $jobId): array
++    {
++        $formIds = FormIntegration::where('integration_id', self::INTEGRATION)
++            ->where('status', FormIntegration::STATUS_ACTIVE)
++            ->get(['form_id', 'data'])
++            ->filter(fn ($i) => (int) ($i->data->job_id ?? 0) === $jobId)
++            ->pluck('form_id')->unique()->values();
++
++        return Form::whereIn('id', $formIds)->withCount('submissions')->with('creator:id,name')->orderByDesc('id')->get()
++            ->map(fn (Form $f) => [
++                'id' => $f->id,
++                'slug' => $f->slug,
++                'title' => $f->title,
++                'url' => $f->share_url,
++                'visibility' => $f->visibility,
++                'responses' => (int) $f->submissions_count,
++                'createdBy' => $f->creator?->name,
++                'createdAt' => $f->created_at?->toIso8601String(),
++            ])->all();
++    }
++}
+diff --git a/api/routes/api.php b/api/routes/api.php
+index 50d123b..3ef61fd 100644
+--- a/api/routes/api.php
++++ b/api/routes/api.php
+@@ -444,6 +444,8 @@ Route::group(['middleware' => 'auth.multi'], function () {
+ 
+ // Moves (0002-hq-session): HQ's Worker asks here for a session; it never reaches this path from outside.
+ Route::post('moves/hq-session', [\App\Http\Controllers\Moves\HqSessionController::class, 'store'])->middleware('throttle:60,1');
++// Moves (0008-hiring-forms): a Hiring job's forms, asked by the Worker for Moves HQ Hiring; signed like hq-session.
++Route::post('moves/hiring-forms', [\App\Http\Controllers\Moves\HiringFormsController::class, 'handle'])->middleware('throttle:120,1');
+ 
+ Route::group(['middleware' => 'guest:api'], function () {
+     Route::post('login', [LoginController::class, 'login'])->name('login');
+diff --git a/api/tests/Feature/Moves/HiringFormsTest.php b/api/tests/Feature/Moves/HiringFormsTest.php
+new file mode 100644
+index 0000000..bf6e25b
+--- /dev/null
++++ b/api/tests/Feature/Moves/HiringFormsTest.php
+@@ -0,0 +1,47 @@
++<?php
++
++use App\Models\Integration\FormIntegration;
++
++// Moves (0008-hiring-forms): a Hiring job's forms, for Moves HQ Hiring.
++function hiringForms(array $body, ?string $secret = 'test-secret')
++{
++    config(['services.moves.hq_session_secret' => 'test-secret']);
++    $body = array_merge(['email' => '', 'form_id' => '', 'job_title' => '', 'at' => (int) (microtime(true) * 1000)], $body);
++    $sig = hash_hmac('sha256', "hiring-forms\n{$body['action']}\n{$body['email']}\n{$body['job_id']}\n{$body['form_id']}\n{$body['at']}", $secret);
++    return test()->postJson('/moves/hiring-forms', $body, ['x-hq-signature' => $sig]);
++}
++
++it('links a form to a job, lists it with its responses, and unlinks it', function () {
++    $user = $this->createUser(['email' => 'sally@movesmethod.com']);
++    $form = $this->createForm($user, $this->createUserWorkspace($user));
++
++    hiringForms(['action' => 'list', 'job_id' => 20])->assertSuccessful()->assertExactJson(['forms' => []]);
++
++    hiringForms(['action' => 'link', 'email' => 'Sally@MovesMethod.com', 'job_id' => 20, 'form_id' => $form->id, 'job_title' => 'Outbound Dialer'])
++        ->assertSuccessful()->assertJsonPath('forms.0.id', $form->id)->assertJsonPath('forms.0.responses', 0);
++    $i = FormIntegration::where('form_id', $form->id)->sole();
++    expect($i->integration_id)->toBe('moves_hiring');
++    expect((int) $i->data->job_id)->toBe(20);
++    expect($i->data->job_title)->toBe('Outbound Dialer');
++
++    // Linking twice keeps one connection; another job doesn't list it.
++    hiringForms(['action' => 'link', 'email' => 'sally@movesmethod.com', 'job_id' => 20, 'form_id' => $form->id])->assertSuccessful();
++    expect(FormIntegration::where('form_id', $form->id)->count())->toBe(1);
++    hiringForms(['action' => 'list', 'job_id' => 21])->assertExactJson(['forms' => []]);
++
++    hiringForms(['action' => 'unlink', 'email' => 'sally@movesmethod.com', 'job_id' => 20, 'form_id' => $form->id])->assertSuccessful();
++    hiringForms(['action' => 'list', 'job_id' => 20])->assertExactJson(['forms' => []]);
++});
++
++it('refuses someone outside the form\'s workspace, a bad signature and an old request', function () {
++    $owner = $this->createUser();
++    $form = $this->createForm($owner, $this->createUserWorkspace($owner));
++    $this->createUser(['email' => 'outsider@movesmethod.com']);
++
++    hiringForms(['action' => 'link', 'email' => 'outsider@movesmethod.com', 'job_id' => 20, 'form_id' => $form->id])->assertStatus(403);
++    hiringForms(['action' => 'link', 'email' => 'nobody@movesmethod.com', 'job_id' => 20, 'form_id' => $form->id])->assertStatus(403);
++    hiringForms(['action' => 'list', 'job_id' => 20], 'wrong')->assertStatus(401);
++    hiringForms(['action' => 'list', 'job_id' => 20, 'at' => (int) (microtime(true) * 1000) - 120_000])->assertStatus(401);
++    hiringForms(['action' => 'drop', 'job_id' => 20])->assertStatus(422);
++    expect(FormIntegration::count())->toBe(0);
++});
+-- 
+2.43.0
+
