@@ -34,9 +34,12 @@ function open(opts){
   opts = opts || {}; close();
   var t = themeOf(opts.theme), dark = t === "dark";
   var bg = dark ? "#1A1D21" : "#FFFFFF", fg = dark ? "#F8F8F8" : "#1D1C1D", line = dark ? "#35373B" : "#E4E4E5", muted = dark ? "#ABABAD" : "#616061";
-  var wrap = el("div", "position:fixed;inset:0;z-index:2147483000;background:rgba(15,17,20,.55);display:flex;align-items:center;justify-content:center;padding:" + (innerWidth < 640 ? "0" : "24px") + ";box-sizing:border-box",
+  // OpenForm's editor needs a frame at least 768px wide (narrower, it only says "not optimized for mobile"): edge to edge
+  // below 864px, and on a phone a plain note instead of the frame.
+  var tight = innerWidth < 864, phone = innerWidth < 768;
+  var wrap = el("div", "position:fixed;inset:0;z-index:2147483000;background:rgba(15,17,20,.55);display:flex;align-items:center;justify-content:center;padding:" + (tight ? "0" : "24px") + ";box-sizing:border-box",
     { role: "dialog", "aria-modal": "true", "aria-label": opts.title || (opts.form ? "Edit form" : "New form") });
-  var panel = el("div", "position:relative;width:100%;max-width:1440px;height:100%;background:" + bg + ";color:" + fg + ";border-radius:" + (innerWidth < 640 ? "0" : "12px") + ";overflow:hidden;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.35);font:600 15px/1.2 Lato,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif");
+  var panel = el("div", "position:relative;width:100%;max-width:1440px;height:100%;background:" + bg + ";color:" + fg + ";border-radius:" + (tight ? "0" : "12px") + ";overflow:hidden;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.35);font:600 15px/1.2 Lato,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif");
   var head = el("div", "flex:none;height:48px;display:flex;align-items:center;gap:8px;padding:0 8px 0 16px;border-bottom:1px solid " + line);
   var title = el("div", "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis");
   title.textContent = opts.title || (opts.form ? "Edit form" : "New form");
@@ -45,12 +48,12 @@ function open(opts){
   x.onmouseenter = function(){ x.style.background = line; }; x.onmouseleave = function(){ x.style.background = "transparent"; };
   x.onclick = close;
   var body = el("div", "position:relative;flex:1;min-height:0");
-  var wait = el("div", "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:" + muted + ";font-weight:400;font-size:14px");
-  wait.textContent = "Loading the form editor…";
+  var wait = el("div", "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:" + muted + ";font-weight:400;font-size:14px;line-height:1.5");
+  wait.textContent = phone ? "The form editor needs a bigger screen. Open this on a computer." : "Loading the form editor…";
   var src = O + (opts.form ? "/forms/" + encodeURIComponent(opts.form) + "/edit" : "/forms/create") + "?theme=" + t;
   var frame = el("iframe", "position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent", { src: src, title: title.textContent, allow: "microphone; camera; clipboard-write; fullscreen" });
   frame.onload = function(){ wait.remove(); };
-  head.append(title, x); body.append(wait, frame); panel.append(head, body); wrap.append(panel);
+  head.append(title, x); body.append(wait); if (!phone) body.append(frame); panel.append(head, body); wrap.append(panel);
   wrap.addEventListener("mousedown", function(e){ if (e.target === wrap) close(); });
   var c = cur = { wrap: wrap, opts: opts, overflow: document.documentElement.style.overflow,
     onKey: function(e){ if (e.key === "Escape") { e.stopPropagation(); close(); } },
