@@ -19,8 +19,8 @@
     // Send to Hiring (src/hiring.ts): Hiring adds the candidate as the form's owner.
     { "binding": "HIRING", "service": "movesmethod-ats", "entrypoint": "FormsHiringRpc" }],
   "vars": {
-    "WEB_ORIGIN": "https://forms.movesmethodtest.com",
-    "HQ_URL": "https://hq.movesmethodtest.com",
+    "WEB_ORIGIN": "https://forms.movesmethodhq.com",
+    "HQ_URL": "https://movesmethodhq.com",
     "MAIL_FROM": "forms@login.movesmethodtest.com",
     "MAIL_FROM_NAME": "Moves Method Forms",
     "PASSWORD_SIGNIN": "devboxhunter@agentmail.to",
@@ -28,7 +28,9 @@
     "R2_BUCKET": "movesmethod-forms"
   },
   "triggers": { "crons": ["*/4 * * * *"] },
-  "routes": [{ "pattern": "forms.movesmethodtest.com", "custom_domain": true }],
+  // Both hosts serve Forms (HQ docs/domain-move.md): the old one keeps every embed, API call and upload, and moves only
+  // top-level page loads to the new one (src/domainMove.ts).
+  "routes": [{ "pattern": "forms.movesmethodhq.com", "custom_domain": true }, { "pattern": "forms.movesmethodtest.com", "custom_domain": true }],
   // Telemetry: points in Analytics Engine mm_telemetry (src/telemetry.ts, README "Telemetry"), logs + traces
   // (docs/telemetry.md in movesmethod-hq).
   "analytics_engine_datasets": [{ "binding": "TELEMETRY", "dataset": "mm_telemetry" }],

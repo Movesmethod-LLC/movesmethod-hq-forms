@@ -13,6 +13,7 @@ import { fromContainer, type HiringRpc, jobsRoute } from "./hiring";
 import { steady } from "./steady";
 import { askApp } from "./hiringForms";
 import { EMBED_PATH, embedScript } from "./embed";
+import { HQ_ORIGINS, movedHost, servedOrigin } from "./domainMove";
 import { containerPoints, outcomeOf, point, routeOf, skipPoint, sourceOf, timed, type TelemetryEnv } from "./telemetry";
 
 export { ContainerProxy } from "@cloudflare/containers";
@@ -62,6 +63,7 @@ export class OpnForm extends Container<Env> {
     super(ctx, env);
     this.envVars = {
       APP_NAME: "Moves Forms", APP_ENV: "production", APP_DEBUG: "false", APP_KEY: env.APP_KEY,
+      // Links the app writes (share links, emails, Slack) name WEB_ORIGIN, the new host; the old one serves too (src/domainMove.ts).
       APP_URL: env.WEB_ORIGIN, FRONT_URL: env.WEB_ORIGIN,
       LOG_CHANNEL: "stderr", LOG_LEVEL: "warning",
       DB_CONNECTION: "pgsql", DATABASE_URL: env.DATABASE_URL, DB_PERSISTENT: "true",
@@ -76,10 +78,13 @@ export class OpnForm extends Container<Env> {
       // patches/0005: where the app posts its telemetry points (any address; the Host header telemetry.internal picks the handler)
       MOVES_TELEMETRY_SINK: "203.0.113.1",
       // Nuxt
-      NUXT_PUBLIC_APP_URL: env.WEB_ORIGIN, NUXT_PUBLIC_API_BASE: `${env.WEB_ORIGIN}/api`, NUXT_PRIVATE_API_BASE: "http://127.0.0.1:8080/api",
+      // The browser calls the API on the host it loaded from ("/api"), so a page on the old host (a form embedded there, a
+      // team page framed by the old HQ) keeps its own cookies and never calls across hosts.
+      NUXT_PUBLIC_APP_URL: env.WEB_ORIGIN, NUXT_PUBLIC_API_BASE: "/api", NUXT_PRIVATE_API_BASE: "http://127.0.0.1:8080/api",
       NUXT_PUBLIC_ENV: "production", NUXT_PUBLIC_SELF_HOSTED_NAME: "Moves Forms",
       NUXT_PUBLIC_SELF_HOSTED_LOGO_URL: `${env.WEB_ORIGIN}/img/moves-forms.svg`,
-      NUXT_ALLOWED_EMBED_DOMAINS: new URL(env.HQ_URL).host,
+      // Team pages may be framed by HQ on either host (forms themselves anywhere).
+      NUXT_ALLOWED_EMBED_DOMAINS: [...new Set([new URL(env.HQ_URL).host, ...HQ_ORIGINS.map(o => new URL(o).host)])].join(","),
     };
   }
 }
@@ -178,9 +183,12 @@ async function cached(req: Request, load: () => Promise<Response>): Promise<Resp
 
 async function handle(req: Request, env: Env, seen: { who: string }): Promise<Response> {
   const url = new URL(req.url);
-  if (url.origin !== env.WEB_ORIGIN) return Response.redirect(env.WEB_ORIGIN + url.pathname + url.search, 301);
+  if (!servedOrigin(url.origin, env.WEB_ORIGIN)) return Response.redirect(env.WEB_ORIGIN + url.pathname + url.search, 301);
+  const onNew = movedHost(req, env.WEB_ORIGIN); // the old host's page loads → forms.movesmethodhq.com (src/domainMove.ts)
+  if (onNew) return onNew;
+  // embed.js frames the host it was loaded from: an app on the old host keeps the old host (same site, its session).
   if (url.pathname === EMBED_PATH)
-    return new Response(embedScript(env.WEB_ORIGIN), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=300", "access-control-allow-origin": "*" } });
+    return new Response(embedScript(url.origin), { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=300", "access-control-allow-origin": "*" } });
   if (url.pathname === CSS_PATH)
     return new Response(HQ_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" } });
   const container = box(env);

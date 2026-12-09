@@ -3,7 +3,10 @@
 Moves Method's forms app, for any form (applications, surveys, quizzes, lead and feedback forms): every question type,
 voice and video answers, uploads, logic, hidden fields from the link, per-form tracking. It's
 [OpnForm](https://github.com/OpnForm/OpnForm) (AGPL-3.0) at a pinned commit with our changes in `patches/`, running on
-Cloudflare at https://forms.movesmethodtest.com and framed in Moves HQ as Apps › Forms (HQ's docs/forms.md).
+Cloudflare at https://forms.movesmethodhq.com and framed in Moves HQ as Apps › Forms (HQ's docs/forms.md). The old
+https://forms.movesmethodtest.com serves the same app: links people already have still open (a top-level page load
+moves to the same path on the new host), and embeds, API calls and uploads there are never moved (`src/domainMove.ts`,
+HQ's docs/domain-move.md).
 
 This repo is public: OpnForm is AGPL-3.0, so our changes are published here. No secrets live in it.
 
@@ -16,7 +19,8 @@ This repo is public: OpnForm is AGPL-3.0, so our changes are published here. No 
   on every start.
 - **Files**: R2 bucket `movesmethod-forms`, through OpnForm's own S3 storage with a key scoped to that bucket. Uploads
   (voice and video answers too) go from the browser straight to R2 with a signed link; the bucket's CORS allows only
-  forms.movesmethodtest.com.
+  the two Forms hosts (forms.movesmethodhq.com, forms.movesmethodtest.com). The browser calls the API on the host the
+  page came from (`NUXT_PUBLIC_API_BASE=/api`); links the app writes (share links, emails) name the new host.
 - **Email**: Laravel's mailer → the SMTP relay → `mail.internal`, which the Worker sends through Cloudflare Email Service
   from forms@login.movesmethodtest.com.
 - **Sign-in** (`src/hq.ts`): Moves HQ is the one sign-in. A team page with no HQ pass goes to HQ's
@@ -106,7 +110,7 @@ same way: a binding, a route for its choices, a path on `hq.internal`, an integr
 Any Moves app makes, edits and shows forms without opening Forms, with one script:
 
 ```html
-<script src="https://forms.movesmethodtest.com/_moves/embed.js"></script>
+<script src="https://forms.movesmethodhq.com/_moves/embed.js"></script>
 <script>
   MovesForms.open({ onSaved: form => save(form.slug) });   // new form in an overlay; form = { id, slug, title, url }
   MovesForms.open({ form: "closer-x1", onClose: reload });  // edit one
