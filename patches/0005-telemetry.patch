@@ -1,0 +1,338 @@
+From 10a0ac949c003088a0972e2915aa75e75a673fac Mon Sep 17 00:00:00 2001
+From: Brahim <brahim.hamichan@movesmethod.com>
+Date: Wed, 9 Dec 2026 02:13:22 +0000
+Subject: [PATCH] 0005 telemetry: outside calls, slow or failed queries, queue
+ jobs and scheduled tasks to the Worker (mm_telemetry, app forms)
+
+---
+ .../MovesTelemetryServiceProvider.php         | 249 ++++++++++++++++++
+ api/config/app.php                            |   1 +
+ api/config/services.php                       |   2 +
+ api/tests/Unit/Moves/MovesTelemetryTest.php   |  34 +++
+ 4 files changed, 286 insertions(+)
+ create mode 100644 api/app/Providers/MovesTelemetryServiceProvider.php
+ create mode 100644 api/tests/Unit/Moves/MovesTelemetryTest.php
+
+diff --git a/api/app/Providers/MovesTelemetryServiceProvider.php b/api/app/Providers/MovesTelemetryServiceProvider.php
+new file mode 100644
+index 0000000..8b72f0f
+--- /dev/null
++++ b/api/app/Providers/MovesTelemetryServiceProvider.php
+@@ -0,0 +1,249 @@
++<?php
++
++namespace App\Providers;
++
++use Illuminate\Console\Events\ScheduledTaskFailed;
++use Illuminate\Console\Events\ScheduledTaskFinished;
++use Illuminate\Database\Events\QueryExecuted;
++use Illuminate\Database\QueryException;
++use Illuminate\Http\Client\Events\ConnectionFailed;
++use Illuminate\Http\Client\Events\ResponseReceived;
++use Illuminate\Log\Events\MessageLogged;
++use Illuminate\Queue\Events\JobExceptionOccurred;
++use Illuminate\Queue\Events\JobFailed;
++use Illuminate\Queue\Events\JobProcessed;
++use Illuminate\Queue\Events\JobProcessing;
++use Illuminate\Support\Facades\Event;
++use Illuminate\Support\ServiceProvider;
++
++/**
++ * Moves Method telemetry (movesmethod-hq-forms README "Telemetry"; Moves HQ docs/telemetry.md). What the Worker can't
++ * see because it never passes through it:
++ *   api  every outside HTTP call the app makes through Laravel's Http client (webhooks, integrations, IP location…),
++ *        `service:METHOD /path` (ids out, no query), status, ms, d4 = % of a rate limit used when the answer says.
++ *   db   Postgres statements >= 500 ms or failed, named by verb and table, never values (a failure's message is its SQLSTATE).
++ *   job  each queue job (`queue:<queue>:<Job>`) and scheduled task (`schedule:<command>`), ms, ok or error.
++ * Points are posted to the Worker (http://telemetry.internal/points, by a fixed address and Host header: the container's
++ * /etc/hosts is read-only), which writes them to mm_telemetry as app `forms`. Sent after the response (terminating),
++ * after each job, and at exit. Off unless config('services.moves.telemetry_sink') names the address (the Worker sets MOVES_TELEMETRY_SINK). Never throws,
++ * never records values, bodies, tokens, emails or query strings.
++ */
++class MovesTelemetryServiceProvider extends ServiceProvider
++{
++    public const SLOW_DB_MS = 500;
++
++    /** @var array<int, array<string, mixed>> */
++    private static array $queue = [];
++
++    /** @var array<string, float> job id => start (microtime) */
++    private static array $started = [];
++
++    private static bool $hooked = false;
++
++    public function boot(): void
++    {
++        if (! $this->sink()) {
++            return;
++        }
++
++        Event::listen(QueryExecuted::class, function (QueryExecuted $e) {
++            if ($e->time >= self::SLOW_DB_MS) {
++                $this->emit(['kind' => 'db', 'name' => self::dbLabel($e->sql), 'ms' => $e->time]);
++            }
++        });
++        // Failed queries reach the log as a reported QueryException; its message has the values, so only SQLSTATE goes.
++        Event::listen(MessageLogged::class, function (MessageLogged $e) {
++            $x = $e->context['exception'] ?? null;
++            if ($x instanceof QueryException) {
++                $this->emit(['kind' => 'db', 'name' => self::dbLabel($x->getSql()), 'outcome' => 'error', 'message' => 'SQLSTATE ' . $x->getCode()]);
++            }
++        });
++
++        Event::listen(ResponseReceived::class, function (ResponseReceived $e) {
++            $service = self::serviceOf($e->request->url());
++            if ($service === '') {
++                return;
++            }
++            $status = $e->response->status();
++            $stats = $e->response->transferStats;
++            $this->emit([
++                'kind' => 'api', 'name' => $service . ':' . $e->request->method() . ' ' . self::routeOf((string) parse_url($e->request->url(), PHP_URL_PATH)),
++                'outcome' => $status >= 400 ? ($status === 401 || $status === 403 ? 'denied' : 'error') : 'ok',
++                'message' => $status >= 400 ? 'HTTP ' . $status : '', 'status' => $status,
++                'ms' => $stats ? $stats->getTransferTime() * 1000 : 0,
++                'd4' => self::rateUsed(fn (string $h) => $e->response->header($h)),
++            ]);
++        });
++        Event::listen(ConnectionFailed::class, function (ConnectionFailed $e) {
++            $service = self::serviceOf($e->request->url());
++            if ($service !== '') {
++                $this->emit(['kind' => 'api', 'name' => $service . ':' . $e->request->method() . ' ' . self::routeOf((string) parse_url($e->request->url(), PHP_URL_PATH)), 'outcome' => 'error', 'message' => 'connection failed']);
++            }
++        });
++
++        Event::listen(JobProcessing::class, function (JobProcessing $e) {
++            self::$started[(string) $e->job->getJobId()] = microtime(true);
++        });
++        Event::listen(JobProcessed::class, fn (JobProcessed $e) => $this->jobDone($e->job, 'ok', ''));
++        Event::listen(JobExceptionOccurred::class, fn (JobExceptionOccurred $e) => $this->jobDone($e->job, 'error', $e->exception->getMessage()));
++        Event::listen(JobFailed::class, fn (JobFailed $e) => $this->jobDone($e->job, 'error', $e->exception->getMessage()));
++
++        Event::listen(ScheduledTaskFinished::class, function (ScheduledTaskFinished $e) {
++            $this->emit(['kind' => 'job', 'name' => 'schedule:' . self::taskName($e->task), 'ms' => $e->runtime * 1000]);
++            $this->flush();
++        });
++        Event::listen(ScheduledTaskFailed::class, function (ScheduledTaskFailed $e) {
++            $this->emit(['kind' => 'job', 'name' => 'schedule:' . self::taskName($e->task), 'outcome' => 'error', 'message' => $e->exception->getMessage()]);
++            $this->flush();
++        });
++
++        // After the response is sent (php-fpm's fastcgi_finish_request), and at exit for artisan commands.
++        $this->app->terminating(fn () => $this->flush());
++        if (! self::$hooked) {
++            self::$hooked = true;
++            register_shutdown_function(fn () => $this->flush());
++        }
++    }
++
++    private function sink(): string
++    {
++        return (string) (config('services.moves.telemetry_sink') ?? '');
++    }
++
++    /** @param \Illuminate\Contracts\Queue\Job $job */
++    private function jobDone($job, string $outcome, string $message): void
++    {
++        $id = (string) $job->getJobId();
++        $t0 = self::$started[$id] ?? null;
++        unset(self::$started[$id]);
++        $name = $job->resolveName();
++        $short = substr((string) strrchr('\\' . $name, '\\'), 1);
++        $this->emit(['kind' => 'job', 'name' => 'queue:' . ($job->getQueue() ?: 'default') . ':' . $short, 'outcome' => $outcome, 'message' => $message, 'ms' => $t0 ? (microtime(true) - $t0) * 1000 : 0]);
++        $this->flush();
++    }
++
++    /** @param array<string, mixed> $p */
++    private function emit(array $p): void
++    {
++        try {
++            if (count(self::$queue) >= 200) {
++                return; // the Worker is unreachable: drop, never grow without bound
++            }
++            self::$queue[] = [
++                'kind' => $p['kind'], 'name' => self::clip($p['name'] ?? '', 120), 'outcome' => $p['outcome'] ?? 'ok',
++                'message' => self::clip(self::scrub((string) ($p['message'] ?? '')), 200), 'source' => PHP_SAPI === 'cli' ? 'cli' : 'api',
++                'ms' => max(0, (int) round((float) ($p['ms'] ?? 0))), 'status' => (int) ($p['status'] ?? 0), 'd4' => (int) ($p['d4'] ?? 0),
++            ];
++            if (count(self::$queue) >= 25) {
++                $this->flush();
++            }
++        } catch (\Throwable) {
++            // telemetry never breaks the app
++        }
++    }
++
++    public function flush(): void
++    {
++        if (! self::$queue || ! function_exists('curl_init')) {
++            return;
++        }
++        $points = self::$queue;
++        self::$queue = [];
++        try {
++            // The sink is an address (any: the Host header picks the Worker's handler, outboundByHost).
++            $ch = curl_init('http://' . $this->sink() . '/points');
++            curl_setopt_array($ch, [
++                CURLOPT_POST => true, CURLOPT_POSTFIELDS => json_encode(['points' => $points]), CURLOPT_RETURNTRANSFER => true,
++                CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'Host: telemetry.internal'],
++                CURLOPT_CONNECTTIMEOUT_MS => 1000, CURLOPT_TIMEOUT_MS => 2000,
++            ]);
++            curl_exec($ch);
++            curl_close($ch);
++        } catch (\Throwable) {
++            // dropped
++        }
++    }
++
++    private static function clip(mixed $x, int $n): string
++    {
++        return mb_substr(trim((string) preg_replace('/\s+/', ' ', (string) $x)), 0, $n);
++    }
++
++    /** No emails, long numbers or quoted values in an error message. */
++    public static function scrub(string $m): string
++    {
++        $m = (string) preg_replace('/[\w.+-]+@[\w-]+\.[\w.]+/', '<email>', $m);
++        $m = (string) preg_replace('/\d{4,}/', 'N', $m);
++
++        return (string) preg_replace('/(["\']).*?\1/', '…', $m);
++    }
++
++    /** `SELECT forms`, `INSERT form_submissions`: a statement's verb and first table, never its values. */
++    public static function dbLabel(string $sql): string
++    {
++        $q = trim((string) preg_replace('/\s+/', ' ', $sql));
++        $verb = preg_match('/^\s*(\w+)/', $q, $m) ? strtoupper($m[1]) : 'QUERY';
++        $table = preg_match('/\b(?:from|into|update|join)\s+"?([\w.]+)"?/i', $q, $t) ? $t[1] : '';
++
++        return self::clip($table !== '' ? "$verb $table" : $verb, 80);
++    }
++
++    /** A path without its ids or query: /v1/forms/8f3a…/rows → /v1/forms/:id/rows. */
++    public static function routeOf(string $path): string
++    {
++        $segs = array_map(function (string $d) {
++            $d = rawurldecode($d);
++            if ($d === '') {
++                return $d;
++            }
++            if (preg_match('/^[\d.:-]+$/', $d) || preg_match('/^[0-9a-f-]{16,}$/i', $d) || preg_match('/^[A-Za-z0-9_-]{20,}$/', $d)
++                || (strlen($d) >= 8 && preg_match('/\d/', $d) && preg_match('/[a-z]/i', $d) && ! preg_match('/^[a-z]+(-[a-z]+)*\d?$/i', $d))
++                || str_contains($d, '@')) {
++                return ':id';
++            }
++
++            return strlen($d) > 40 ? ':id' : $d;
++        }, explode('/', $path === '' ? '/' : $path));
++        $out = substr(implode('/', $segs), 0, 100);
++
++        return str_starts_with($out, '/') ? $out : "/$out";
++    }
++
++    /** The service a URL belongs to, or '' for hosts the Worker counts itself (*.internal) and local ones. */
++    public static function serviceOf(string $url): string
++    {
++        $h = strtolower((string) parse_url($url, PHP_URL_HOST));
++        if ($h === '' || str_ends_with($h, '.internal') || $h === 'localhost' || preg_match('/^(127\.|10\.|192\.168\.|203\.0\.113\.|\[?::1|0\.0\.0\.0)/', $h)) {
++            return '';
++        }
++        if (preg_match('/(^|\.)(googleapis|google|gstatic)\.com$/', $h)) {
++            return 'google';
++        }
++        $parts = explode('.', $h);
++
++        return count($parts) >= 2 ? $parts[count($parts) - 2] : $h;
++    }
++
++    /** % of a rate limit used (0: not said), for d4 (HQ's docs/telemetry.md). */
++    public static function rateUsed(callable $get): int
++    {
++        $rem = $get('x-ratelimit-remaining') ?: $get('ratelimit-remaining');
++        $lim = $get('x-ratelimit-limit') ?: $get('ratelimit-limit');
++        if (is_numeric($rem) && is_numeric($lim) && (float) $lim > 0) {
++            return (int) max(0, min(100, round(100 * (1 - (float) $rem / (float) $lim))));
++        }
++
++        return 0;
++    }
++
++    /** `forms:cleanup-temp`: the artisan command (no php binary path, no arguments' values), or the task's description. */
++    public static function taskName(object $task): string
++    {
++        $cmd = (string) ($task->command ?? '');
++        if ($cmd !== '' && preg_match("/artisan'?\s+'?([\w:.-]+)/", $cmd, $m)) {
++            return self::clip($m[1], 100);
++        }
++
++        return self::clip($task->description ?? ($cmd !== '' ? $cmd : 'closure'), 100);
++    }
++}
+diff --git a/api/config/app.php b/api/config/app.php
+index 9e2c42e..83c1e22 100644
+--- a/api/config/app.php
++++ b/api/config/app.php
+@@ -247,6 +247,7 @@ return [
+         App\Providers\RouteServiceProvider::class,
+         App\Providers\VaporUiServiceProvider::class,
+         App\Providers\PurifySetupProvider::class,
++        App\Providers\MovesTelemetryServiceProvider::class,
+ 
+         /*
+         * Package Service Providers...
+diff --git a/api/config/services.php b/api/config/services.php
+index dc9105f..7ec673a 100644
+--- a/api/config/services.php
++++ b/api/config/services.php
+@@ -4,6 +4,8 @@ return [
+     // Moves (0002-hq-session): shared with HQ's Worker, which signs its session requests with it.
+     'moves' => [
+         'hq_session_secret' => env('HQ_SESSION_SECRET', ''),
++        // MovesTelemetryServiceProvider: the address the container posts its telemetry points to; off when empty.
++        'telemetry_sink' => env('MOVES_TELEMETRY_SINK', ''),
+     ],
+ 
+ 
+diff --git a/api/tests/Unit/Moves/MovesTelemetryTest.php b/api/tests/Unit/Moves/MovesTelemetryTest.php
+new file mode 100644
+index 0000000..b909e7b
+--- /dev/null
++++ b/api/tests/Unit/Moves/MovesTelemetryTest.php
+@@ -0,0 +1,34 @@
++<?php
++
++use App\Providers\MovesTelemetryServiceProvider as T;
++
++// Moves (0005-telemetry): names and messages carry no values, ids, emails or query strings.
++it('names a statement by verb and table, never values', function () {
++    expect(T::dbLabel("select * from \"forms\" where \"slug\" = 'x' limit 1"))->toBe('SELECT forms');
++    expect(T::dbLabel('insert into "form_submissions" ("data") values (?)'))->toBe('INSERT form_submissions');
++    expect(T::dbLabel('update users set name = ?'))->toBe('UPDATE users');
++});
++
++it('drops ids from paths and names the service', function () {
++    expect(T::routeOf('/v4/spreadsheets/1AbCdEfGhIjKlMnOpQrStUvWxYz012345/values'))->toBe('/v4/spreadsheets/:id/values');
++    expect(T::routeOf('/users/12345/a@b.co'))->toBe('/users/:id/:id');
++    expect(T::serviceOf('https://sheets.googleapis.com/v4/x'))->toBe('google');
++    expect(T::serviceOf('https://hooks.slack.com/services/x'))->toBe('slack');
++    expect(T::serviceOf('http://mail.internal/send'))->toBe('');
++    expect(T::serviceOf('http://127.0.0.1:8080/api'))->toBe('');
++});
++
++it('scrubs emails, numbers and quoted values from messages', function () {
++    expect(T::scrub("Duplicate key 'sally@x.co' for id 123456"))->toBe('Duplicate key … for id N');
++});
++
++it('reads the rate limit as % used', function () {
++    $h = ['x-ratelimit-remaining' => '25', 'x-ratelimit-limit' => '100'];
++    expect(T::rateUsed(fn ($k) => $h[$k] ?? ''))->toBe(75);
++    expect(T::rateUsed(fn ($k) => ''))->toBe(0);
++});
++
++it('names a scheduled task by its artisan command', function () {
++    expect(T::taskName((object) ['command' => "'/usr/local/bin/php' 'artisan' forms:cleanup-temp --force", 'description' => null]))->toBe('forms:cleanup-temp');
++    expect(T::taskName((object) ['command' => null, 'description' => 'App\\Jobs\\Prune']))->toBe('App\\Jobs\\Prune');
++});
+-- 
+2.43.0
+

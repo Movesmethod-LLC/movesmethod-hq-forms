@@ -101,7 +101,8 @@ export const isPublicPage = (path: string) =>
 const OFF_API = [/^\/api\/register\b/, /^\/api\/password\//, /^\/api\/email\//, /^\/api\/oauth\//, /^\/api\/auth\//, /^\/api\/appsumo\//,
   /^\/api\/moves\//, /^\/api\/mcp-oauth\//, /^\/oauth\//, /^\/mcp\b/, /^\/\.well-known\//];
 
-type Gate = { res: Response } | { pass: true; team: boolean; setCookie?: string };
+/** `who`: the signed-in person's email (from the HQ pass), for telemetry; "" for respondents. */
+type Gate = { res: Response; who?: string } | { pass: true; team: boolean; setCookie?: string; who?: string };
 
 export type Mint = (body: string, signature: string) => Promise<Response>;
 
@@ -128,15 +129,16 @@ export async function gate(req: Request, env: HqEnv, url: URL, mint: Mint): Prom
   };
   const p = await readPass(env, req);
   if (!p) return { res: denied(401, api ? signOutCookies() : []) };
-  if (p.pw || Date.now() - p.chk < CHECK_MS || !env.HQ_RPC) return { pass: true, team: true };
+  const who = p.email;
+  if (p.pw || Date.now() - p.chk < CHECK_MS || !env.HQ_RPC) return { pass: true, team: true, who };
   const r = await env.HQ_RPC.checkForms(p.email).catch(() => null);
-  if (!r) return { pass: true, team: true }; // HQ unreachable for a moment: go on, ask again next time
+  if (!r) return { pass: true, team: true, who }; // HQ unreachable for a moment: go on, ask again next time
   if (!r.allowed) {
     const res = html ? page(403, "You don't have Forms", "Ask Brahim in HQ if you need Forms.") : Response.json({ message: "Unauthenticated." }, { status: 401 });
     for (const c of signOutCookies()) res.headers.append("set-cookie", c);
-    return { res };
+    return { res, who };
   }
-  return { pass: true, team: true, setCookie: await passCookie(env, { ...p, chk: Date.now() }) };
+  return { pass: true, team: true, who, setCookie: await passCookie(env, { ...p, chk: Date.now() }) };
 }
 
 /** Password sign-in: only the listed test account. It gets a pass that HQ never re-checks. */
@@ -144,7 +146,7 @@ async function passwordOnly(req: Request, env: HqEnv): Promise<Gate> {
   if (req.method !== "POST") return { pass: true, team: false };
   const email = String(((await req.clone().json().catch(() => null)) as { email?: unknown } | null)?.email ?? "").trim().toLowerCase();
   if (!passwordEmails(env).includes(email)) return { res: Response.json({ message: "Sign in from Moves HQ." }, { status: 403 }) };
-  return { pass: true, team: false, setCookie: await passCookie(env, { email, chk: Date.now(), exp: Date.now() + PASS_DAYS * 86400e3, pw: true }) };
+  return { pass: true, team: false, who: email, setCookie: await passCookie(env, { email, chk: Date.now(), exp: Date.now() + PASS_DAYS * 86400e3, pw: true }) };
 }
 
 /** /auth/hq/callback?ticket=&next= → OpnForm's token and the HQ pass, then the page. */
@@ -170,16 +172,25 @@ async function callback(env: HqEnv, url: URL, mint: Mint): Promise<Response> {
   return go;
 }
 
+/** A JSON value safe inside an inline <script>. */
+const inline = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/\u2028|\u2029/g, c => (c === "\u2028" ? "\\u2028" : "\\u2029"));
+
+/** In the app, on a form's own page (a team member opening a form, /forms/<slug>), t.js records no clicks: the page
+    marks itself data-track-off, also after the app moves between pages without a load. Same test as isPublicPage. */
+const TRACK_OFF = `(function(){function f(){var p=location.pathname;document.documentElement.toggleAttribute("data-track-off",/^\\/forms\\/[^/]+\\/?$/.test(p)&&!/^\\/forms\\/create\\b/.test(p))}var h=history;["pushState","replaceState"].forEach(function(m){var o=h[m];h[m]=function(){var r=o.apply(this,arguments);try{f()}catch(e){}return r}});addEventListener("popstate",f);f()})()`;
+
 /** Team pages tell HQ they loaded (HQ's Tool.readyMessage). Who may frame what is OpnForm's own (server/plugins/embeddable.js):
-    team pages only HQ (NUXT_ALLOWED_EMBED_DOMAINS), forms anywhere. */
-export function framed(res: Response, env: HqEnv, team: boolean): Response {
-  if (!(res.headers.get("content-type") ?? "").includes("text/html")) return res;
+    team pages only HQ (NUXT_ALLOWED_EMBED_DOMAINS), forms anywhere.
+    Telemetry (README "Telemetry"): only team pages load t.js (page views, errors, vitals, clicks), naming the signed-in
+    person. Forms that respondents fill in never load it, so nothing of theirs is recorded in the browser. */
+export function framed(res: Response, env: HqEnv, team: boolean, who = ""): Response {
+  if (!team || !(res.headers.get("content-type") ?? "").includes("text/html")) return res;
   const out = new Response(res.body, res);
   const hq = JSON.stringify(env.HQ_URL);
   return new HTMLRewriter()
     .on("head", { element: e => {
-      if (team) e.append(`<script>try{if(window.parent!==window)window.parent.postMessage({type:"forms:ready"},${hq})}catch(e){}</script>`, { html: true });
-      // Telemetry: page views, errors, web vitals (docs/telemetry.md in movesmethod-hq).
+      e.append(`<script>try{if(window.parent!==window)window.parent.postMessage({type:"forms:ready"},${hq})}catch(e){}</script>`, { html: true });
+      e.append(`<script>window.mmTelemetryUser=${inline({ who: who.toLowerCase(), team: "" })};try{${TRACK_OFF}}catch(e){}</script>`, { html: true });
       e.append(`<script src="https://t.movesmethodtest.com/t.js" data-app="forms" async></script>`, { html: true });
     } })
     .transform(out);
