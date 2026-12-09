@@ -1,14 +1,17 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 3c5ccab165aef1a4f804590e2425e2a15d05a121 Mon Sep 17 00:00:00 2001
 From: Brahim HAMICHAN <98790932+brahimhamichan@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 23:52:01 +0000
 Subject: [PATCH] 0003 branding: Moves Forms name and icon
 
 ---
- client/app.vue                    |   5 +++--
- client/public/favicon.ico         | Bin 15406 -> 32038 bytes
- client/public/img/moves-forms.png | Bin 0 -> 32617 bytes
- client/public/img/moves-forms.svg |  23 +++++++++++++++++++++++
- 4 files changed, 26 insertions(+), 2 deletions(-)
+ client/app.vue                                |   5 ++--
+ client/components/layouts/BaseSidebar.vue     |   4 +--
+ .../forms/components/FormEditorNavbar.vue     |   5 ----
+ .../components/useSharedNavigation.js         |   2 +-
+ client/public/favicon.ico                     | Bin 15406 -> 32038 bytes
+ client/public/img/moves-forms.png             | Bin 0 -> 32617 bytes
+ client/public/img/moves-forms.svg             |  23 ++++++++++++++++++
+ 7 files changed, 29 insertions(+), 10 deletions(-)
  create mode 100644 client/public/img/moves-forms.png
  create mode 100644 client/public/img/moves-forms.svg
 
@@ -35,6 +38,50 @@ index ae21dd9..a7e4906 100644
      }
    ],
    htmlAttrs: () => ({
+diff --git a/client/components/layouts/BaseSidebar.vue b/client/components/layouts/BaseSidebar.vue
+index 6ba4508..b024e41 100644
+--- a/client/components/layouts/BaseSidebar.vue
++++ b/client/components/layouts/BaseSidebar.vue
+@@ -69,8 +69,8 @@
+     >
+       <slot name="footer" :isMobileMenuOpen="isMobileMenuOpen">
+         <p class="text-xs text-neutral-400 text-center">
+-          <span class="font-bold"><NuxtLink class="text-neutral-400" :to="{ name: 'home' }">OpnForm</NuxtLink></span>
+-          <span class="text-neutral-500" v-if="version"> v{{ version }}</span>
++          <span class="font-bold"><NuxtLink class="text-neutral-400" :to="{ name: 'home' }">Moves Forms</NuxtLink></span>
++          <span class="text-neutral-400"> · built on <a class="underline" href="https://github.com/Movesmethod-LLC/movesmethod-hq-forms" target="_blank">OpnForm</a></span>
+         </p>
+       </slot>
+     </div>
+diff --git a/client/components/open/forms/components/FormEditorNavbar.vue b/client/components/open/forms/components/FormEditorNavbar.vue
+index 5b3e9d0..5022de3 100644
+--- a/client/components/open/forms/components/FormEditorNavbar.vue
++++ b/client/components/open/forms/components/FormEditorNavbar.vue
+@@ -41,11 +41,6 @@
+       @close="settingsModal = false"
+     />
+ 
+-    <GitHubStar
+-      v-if="isSelfHosted"
+-      class="ml-2"
+-    />
+-
+     <div class="flex-grow min-w-0 flex justify-center items-center gap-2">
+       <EditableTag
+         id="form-editor-title"
+diff --git a/client/composables/components/useSharedNavigation.js b/client/composables/components/useSharedNavigation.js
+index 6f73559..d8610e6 100644
+--- a/client/composables/components/useSharedNavigation.js
++++ b/client/composables/components/useSharedNavigation.js
+@@ -71,7 +71,7 @@ export const useSharedNavigation = () => {
+   }
+ 
+   // Shared navigation sections (Product and Help)
+-  const sharedNavigationSections = computed(() => [
++  const sharedNavigationSections = computed(() => isSelfHosted.value ? [] : [
+     // Product section
+     {
+       name: 'Product',
 diff --git a/client/public/favicon.ico b/client/public/favicon.ico
 index 7ae1b82012dcca1e4269279c6630aee2c9e6e8b4..b9b390654872f7481f09439ed252b2390fae7b6a 100644
 GIT binary patch
@@ -920,3 +967,6 @@ index 0000000..8290e04
 +    <rect x="80" y="105" width="30" height="8" rx="4" fill="#b9560f" opacity="0.35"/>
 +  </g>
 +</svg>
+-- 
+2.43.0
+
