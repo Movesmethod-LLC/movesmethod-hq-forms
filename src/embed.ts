@@ -50,7 +50,9 @@ function open(opts){
   var body = el("div", "position:relative;flex:1;min-height:0");
   var wait = el("div", "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:" + muted + ";font-weight:400;font-size:14px;line-height:1.5");
   wait.textContent = phone ? "The form editor needs a bigger screen. Open this on a computer." : "Loading the form editor…";
-  var src = O + (opts.form ? "/forms/" + encodeURIComponent(opts.form) + "/edit" : "/forms/create") + "?theme=" + t;
+  // _sdkParentOrigin: where OpenForm's editor posts formSaved. Without it, it guesses the outermost page (HQ), which
+  // drops the message when this page is itself framed (Hiring inside HQ).
+  var src = O + (opts.form ? "/forms/" + encodeURIComponent(opts.form) + "/edit" : "/forms/create") + "?theme=" + t + "&_sdkParentOrigin=" + encodeURIComponent(location.origin);
   var frame = el("iframe", "position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent", { src: src, title: title.textContent, allow: "microphone; camera; clipboard-write; fullscreen" });
   frame.onload = function(){ wait.remove(); };
   head.append(title, x); body.append(wait); if (!phone) body.append(frame); panel.append(head, body); wrap.append(panel);
