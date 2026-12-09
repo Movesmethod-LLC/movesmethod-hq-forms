@@ -4,9 +4,10 @@
    This Worker signs the team in through Moves HQ (src/hq.ts) and answers the container's mail.internal: raw MIME from
    the SMTP relay (container/smtp-relay.mjs), sent through Cloudflare Email Service, and telemetry.internal: the
    container's own telemetry points (patches/0005). Telemetry: README "Telemetry". */
-import { Container, getContainer, switchPort } from "@cloudflare/containers";
+import { Container, switchPort } from "@cloudflare/containers";
 import PostalMime from "postal-mime";
 import { framed, gate, type HqEnv } from "./hq";
+import { CSS_PATH, HQ_CSS, themeCookie, themeOf } from "./theme";
 import { containerPoints, outcomeOf, point, routeOf, skipPoint, sourceOf, timed, type TelemetryEnv } from "./telemetry";
 
 export { ContainerProxy } from "@cloudflare/containers";
@@ -56,7 +57,7 @@ export class OpnForm extends Container<Env> {
       APP_NAME: "Moves Forms", APP_ENV: "production", APP_DEBUG: "false", APP_KEY: env.APP_KEY,
       APP_URL: env.WEB_ORIGIN, FRONT_URL: env.WEB_ORIGIN,
       LOG_CHANNEL: "stderr", LOG_LEVEL: "warning",
-      DB_CONNECTION: "pgsql", DATABASE_URL: env.DATABASE_URL,
+      DB_CONNECTION: "pgsql", DATABASE_URL: env.DATABASE_URL, DB_PERSISTENT: "true",
       REDIS_HOST: "127.0.0.1", CACHE_DRIVER: "redis", CACHE_STORE: "redis", QUEUE_CONNECTION: "redis", SESSION_DRIVER: "redis",
       MAIL_MAILER: "smtp", MAIL_HOST: "127.0.0.1", MAIL_PORT: "2525",
       MAIL_FROM_ADDRESS: env.MAIL_FROM, MAIL_FROM_NAME: env.MAIL_FROM_NAME,
@@ -128,31 +129,53 @@ export default {
   async scheduled(c: ScheduledController, env: Env, ctx: ExecutionContext) {
     // Every 4 minutes: keeps the container and its database awake (Neon sleeps after 5 idle minutes).
     if (c.cron === KEEP_WARM)
-      ctx.waitUntil(timed(env, { kind: "job", name: "cron:keep-warm" }, () => getContainer(env.FORMS, "forms").fetch(switchPort(new Request("http://container/api/healthcheck"), 8080))
+      ctx.waitUntil(timed(env, { kind: "job", name: "cron:keep-warm" }, () => box(env).fetch(switchPort(new Request("http://container/api/healthcheck"), 8080))
         .then(r => { r.body?.cancel(); if (!r.ok) throw new Error(`HTTP ${r.status}`); })).catch(e => console.error("[warm]", e)));
   },
 };
 
+/** The one container, in Western Europe next to its database (Neon, Frankfurt): every query is a round trip, so from
+    another continent a page took seconds. A new name because a Durable Object stays where it was first made. */
+const box = (env: Env) => env.FORMS.get(env.FORMS.idFromName("forms-weur"), { locationHint: "weur" });
+
+/** Built files (/_nuxt/<hash>.js…) never change under their name: kept in Cloudflare's cache near the person, so a
+    page's dozens of them don't each go to the container. */
+const isBuilt = (path: string) => /^\/(_nuxt|_fonts)\/[^?]+\.(js|css|woff2?|svg|png|webp|json)$/.test(path);
+
+async function cached(req: Request, load: () => Promise<Response>): Promise<Response> {
+  const cache = (caches as unknown as { default: Cache }).default, key = new Request(new URL(req.url).toString());
+  const hit = await cache.match(key);
+  if (hit) return hit;
+  const res = await load();
+  if (res.ok && /immutable/.test(res.headers.get("cache-control") ?? "")) await cache.put(key, res.clone());
+  return res;
+}
+
 async function handle(req: Request, env: Env, seen: { who: string }): Promise<Response> {
   const url = new URL(req.url);
   if (url.origin !== env.WEB_ORIGIN) return Response.redirect(env.WEB_ORIGIN + url.pathname + url.search, 301);
-  const box = getContainer(env.FORMS, "forms");
+  if (url.pathname === CSS_PATH)
+    return new Response(HQ_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" } });
+  const container = box(env);
+  if (req.method === "GET" && isBuilt(url.pathname)) return cached(req, () => container.fetch(switchPort(req, 8080)));
   // Laravel's rate limits key on the client IP (TRUSTED_PROXIES): pass the real one.
   req = new Request(req);
   req.headers.set("x-forwarded-for", req.headers.get("cf-connecting-ip") ?? "");
-  const mint = (body: string, signature: string) => box.fetch(switchPort(new Request("http://container/api/moves/hq-session", {
+  const mint = (body: string, signature: string) => container.fetch(switchPort(new Request("http://container/api/moves/hq-session", {
     method: "POST", body, headers: { "content-type": "application/json", accept: "application/json", "x-hq-signature": signature },
   }), 8080));
   // The container's boot log (container/start.sh), for whoever holds HQ_SESSION_SECRET.
   if (url.pathname === "/_boot.log")
-    return req.headers.get("x-boot-log") === env.HQ_SESSION_SECRET ? box.fetch(switchPort(req, 8080)) : new Response("Not found", { status: 404 });
+    return req.headers.get("x-boot-log") === env.HQ_SESSION_SECRET ? container.fetch(switchPort(req, 8080)) : new Response("Not found", { status: 404 });
   const g = await gate(req, { ...env, HQ_RPC: timedRpc(env) }, url, mint);
   seen.who = g.who ?? "";
   if ("res" in g) return g.res;
-  let res = framed(await box.fetch(switchPort(req, 8080)), env, g.team, g.who);
-  if (g.setCookie) {
+  const { theme, fromUrl } = themeOf(url, req.headers.get("cookie"));
+  let res = framed(await container.fetch(switchPort(req, 8080)), env, g.team, g.who, theme);
+  const cookies = [g.setCookie, fromUrl && g.team && themeCookie(theme)].filter((c): c is string => !!c);
+  if (cookies.length) {
     res = new Response(res.body, res);
-    res.headers.append("set-cookie", g.setCookie);
+    for (const c of cookies) res.headers.append("set-cookie", c);
   }
   return res;
 }

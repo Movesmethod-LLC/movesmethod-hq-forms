@@ -62,16 +62,29 @@ written by the Worker (`src/telemetry.ts`):
 | 0003-branding | The name "Moves Forms" and our icon (favicon, logo). |
 | 0004-voice-and-video-recording | Two new question types, **Voice recording** and **Video recording**: the respondent records in the browser (or uploads a file), with a max length and size per question; the file uploads like a file answer and plays inline in submissions. Server checks the type (audio/video), one file, the size. Tests: `api/tests/Feature/Forms/MediaRecordingSubmissionTest.php`, `client/test/nuxt/recording-input.spec.ts`. |
 | 0005-telemetry | `MovesTelemetryServiceProvider`: outside calls, slow or failed queries, queue jobs and scheduled tasks posted to the Worker (README "Telemetry"); on only when `MOVES_TELEMETRY_SINK` is set. Tests: `api/tests/Unit/Moves/MovesTelemetryTest.php`. |
+| 0006-speed | `config/database.php`: each php-fpm worker keeps its database connection (`DB_PERSISTENT`) instead of a new TLS one to Neon per request. |
 
 To change OpnForm: clone it at the pinned commit (see `Dockerfile`), `git apply patches/*.patch`, commit your change,
 `git format-patch -1 --binary` it into `patches/` with the next number, and add it here.
 
 ## Deploy
 
+Merging to `main` ships: Cloudflare Workers Builds (trigger "Forms: main → production") runs `bun install`, the tests and
+the typecheck, then `wrangler deploy`, which builds the image on Cloudflare (not on devbox: its disk can't hold the Nuxt
+build). Secrets stay on the Worker; set or change them with `wrangler secret put` (names in wrangler.jsonc). Watch it:
+`cf --profile movesmethod builds list --external-script-id 70f49b5eeee54890b7bfafaad98c753d`.
+
+By hand only if Builds is down (needs ~6 GB of disk and memory for the Nuxt build):
+
 ```bash
 export CLOUDFLARE_API_TOKEN=$(jq -r .oauth_token ~/.config/cloudflare/config/movesmethod.json)   # Moves Method account
 bun install && bun test tests/ && npx tsc --noEmit
-npx wrangler deploy --secrets-file ~/.config/movesmethod/forms/secrets.json   # secrets: see wrangler.jsonc
+npx wrangler deploy --secrets-file ~/.config/movesmethod/forms/secrets.json
 ```
 
-The image builds locally (Docker); the Nuxt build needs ~6 GB of memory.
+## Speed and HQ's look
+
+- The container runs in Western Europe (`constraints.regions`, the Durable Object's `locationHint`), next to Neon in
+  Frankfurt; PHP has opcache on and keeps its database connections (0006); built files are cached at the edge.
+- Team pages get HQ's font (Lato), its green for OpnForm's blue and HQ's dark mode (`src/theme.ts`): HQ frames the app with
+  `?theme=light|dark`, kept in the `hq_theme` cookie. Forms respondents fill in are never changed.

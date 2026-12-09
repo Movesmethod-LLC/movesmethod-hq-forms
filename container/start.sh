@@ -13,7 +13,25 @@ memory_limit = 1G
 max_execution_time = 300
 upload_max_filesize = 100M
 post_max_size = 105M
+; Compiled PHP stays in memory: the code never changes inside a running image, so files aren't re-checked.
+opcache.enable = 1
+opcache.memory_consumption = 256
+opcache.interned_strings_buffer = 32
+opcache.max_accelerated_files = 30000
+opcache.validate_timestamps = 0
+realpath_cache_size = 4096K
+realpath_cache_ttl = 600
 INI
+# Enough php-fpm workers that one slow call (an upload, an export) doesn't hold up everyone else.
+cat > /usr/local/etc/php-fpm.d/zz-moves.conf <<FPM
+[www]
+pm = dynamic
+pm.max_children = 12
+pm.start_servers = 4
+pm.min_spare_servers = 2
+pm.max_spare_servers = 6
+pm.max_requests = 1000
+FPM
 
 # Cloudflare's runtime mounts an empty /run: nginx's pid directory has to be made at boot.
 mkdir -p /run/nginx
