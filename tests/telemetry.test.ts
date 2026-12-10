@@ -30,6 +30,29 @@ test("team pages load t.js with who is signed in; forms respondents fill in get 
   expect(form).not.toContain("mmTelemetry");
 });
 
+/** Runs the injected HQ script against a fake framed page; returns what it posted and a way to move the page. */
+function runInFrame(script: string, href: string) {
+  const sent: { msg: { type: string; path?: string }; origin: string }[] = [];
+  const win: Record<string, unknown> = { parent: { postMessage: (msg: { type: string }, origin: string) => sent.push({ msg, origin }) } };
+  const loc = { href };
+  const hist: Record<string, (...a: unknown[]) => void> = { pushState: (_s, _t, u) => { loc.href = new URL(String(u), loc.href).href; }, replaceState: () => {} };
+  const later: (() => void)[] = [];
+  new Function("window", "location", "history", "addEventListener", "setTimeout", script)(win, loc, hist, () => {}, (f: () => void) => later.push(f));
+  return { sent, go: (u: string) => { hist.pushState!(null, "", u); later.splice(0).forEach(f => f()); } };
+}
+
+test("team pages tell HQ their path, without HQ's own params; forms respondents fill in don't", async () => {
+  const out = await framed(html(), env, true, "pat@example.com").text();
+  const script = out.match(/<script>([^<]*hq:path[^<]*)<\/script>/)![1]!;
+  const page = runInFrame(script, "https://forms.example.com/home?theme=dark&hqview=1&tab=2");
+  const paths = () => page.sent.filter(s => s.msg.type === "hq:path");
+  expect(paths().map(s => [s.msg.path, s.origin])).toEqual([["/home?tab=2", "https://hq.example.com"], ["/home?tab=2", "https://movesmethodhq.com"], ["/home?tab=2", "https://hq.movesmethodtest.com"]]);
+  page.go("/forms/abc/show");
+  expect(paths().at(-1)!.msg.path).toBe("/forms/abc/show");
+  expect(page.sent.some(s => s.msg.type === "forms:ready")).toBe(true);
+  expect(await framed(html(), env, false).text()).not.toContain("hq:path");
+});
+
 test("who can't break out of the inline script", async () => {
   const out = await framed(html(), env, true, "</script><script>alert(1)</script>").text();
   expect(out).not.toContain("</script><script>alert(1)");
