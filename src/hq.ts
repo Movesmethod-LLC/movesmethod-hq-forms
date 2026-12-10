@@ -96,10 +96,10 @@ export function signInUrl(env: HqEnv, next: string, origin = env.WEB_ORIGIN) {
   return `${env.HQ_URL}/api/auth/sso?${new URLSearchParams({ app: "forms", return: back.toString() })}`;
 }
 
-/** Pages anyone may open: a form (/forms/<slug>, also embedded on our sites), Nuxt's files and static files. */
+/** Pages anyone may open: a form (/forms/<slug>, also embedded on our sites), Nuxt's files, the embed widgets and static files. */
 export const isPublicPage = (path: string) =>
   /^\/forms\/[^/]+\/?(_payload\.json)?$/.test(path) && !/^\/forms\/create\b/.test(path)
-  || ["/_nuxt/", "/_i18n/", "/__nuxt_island/", "/_fonts/", "/img/", "/forms/assets/"].some(p => path.startsWith(p))
+  || ["/_nuxt/", "/_i18n/", "/__nuxt_island/", "/_fonts/", "/img/", "/forms/assets/", "/widgets/"].some(p => path.startsWith(p))
   || /^\/[^/]+\.(png|svg|ico|avif|webp|jpg|txt|xml|webmanifest|js|css|json)$/.test(path);
 
 /** OpnForm's own sign-up and sign-in calls: off (HQ signs people in). /api/login stays for PASSWORD_SIGNIN. */

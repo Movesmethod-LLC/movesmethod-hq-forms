@@ -14,7 +14,7 @@ test("signs like the app (PHP hash_hmac in patches/0002 HqSessionController)", a
 });
 
 test("forms and Nuxt's files are public, the team's pages aren't", () => {
-  for (const p of ["/forms/job-application-x1", "/forms/abc/", "/forms/abc/_payload.json", "/_nuxt/entry.js", "/_i18n/421df6e6/en/messages.json", "/img/moves-forms.svg", "/favicon.ico"]) expect(isPublicPage(p)).toBe(true);
+  for (const p of ["/forms/job-application-x1", "/forms/abc/", "/forms/abc/_payload.json", "/_nuxt/entry.js", "/_i18n/421df6e6/en/messages.json", "/img/moves-forms.svg", "/favicon.ico", "/widgets/embed-min.js", "/widgets/opnform-sdk.min.js"]) expect(isPublicPage(p)).toBe(true);
   for (const p of ["/", "/home", "/forms/create", "/forms/create/guest", "/forms/abc/edit", "/forms/abc/show/submissions", "/settings/workspace"]) expect(isPublicPage(p)).toBe(false);
 });
 
