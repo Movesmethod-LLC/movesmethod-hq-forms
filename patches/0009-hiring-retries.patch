@@ -1,0 +1,116 @@
+diff --git a/api/app/Console/Commands/RetryHiringEvents.php b/api/app/Console/Commands/RetryHiringEvents.php
+new file mode 100644
+index 0000000..556ef16
+--- /dev/null
++++ b/api/app/Console/Commands/RetryHiringEvents.php
+@@ -0,0 +1,53 @@
++<?php
++
++namespace App\Console\Commands;
++
++use App\Models\Integration\FormIntegrationsEvent;
++use App\Service\Integrations\RetryIntegrationEvent;
++use Illuminate\Console\Command;
++use Illuminate\Support\Facades\Log;
++
++/**
++ * Moves: a submission "Send to Hiring" could not deliver (Hiring down longer than the handler's own retries) is sent
++ * again, every 5 minutes for a day, at most 6 tries per submission. Only the newest failed try of a submission is
++ * retried (OpnForm's own rule), so nothing goes twice once one try worked.
++ */
++class RetryHiringEvents extends Command
++{
++    protected $signature = 'moves:retry-hiring';
++
++    protected $description = 'Send again the submissions Send to Hiring could not deliver';
++
++    public const MAX_TRIES = 6;
++
++    public function handle(RetryIntegrationEvent $retry): int
++    {
++        $events = FormIntegrationsEvent::query()
++            ->where('status', FormIntegrationsEvent::STATUS_ERROR)
++            ->where('created_at', '>=', now()->subDay())
++            ->whereHas('integration', fn ($q) => $q->where('integration_id', 'moves_hiring'))
++            ->with('integration')
++            ->orderBy('id')
++            ->get();
++        $sent = 0;
++        foreach ($events as $event) {
++            $submissionId = $event->getSubmissionId();
++            if (!$submissionId || $event->retryUnavailableReason()) {
++                continue;
++            }
++            $tries = $event->integration->events()->where('data->submission_id', $submissionId)->count();
++            if ($tries >= self::MAX_TRIES) {
++                continue;
++            }
++            try {
++                $outcome = $retry->handle($event->integration, $event->id);
++                $sent += $outcome->status === FormIntegrationsEvent::STATUS_SUCCESS ? 1 : 0;
++            } catch (\Throwable $e) {
++                Log::warning('Hiring retry failed', ['event_id' => $event->id, 'error' => $e->getMessage()]);
++            }
++        }
++        $this->info("Sent {$sent} of {$events->count()} failed.");
++
++        return self::SUCCESS;
++    }
++}
+diff --git a/api/app/Console/Kernel.php b/api/app/Console/Kernel.php
+index 022b483..e999150 100644
+--- a/api/app/Console/Kernel.php
++++ b/api/app/Console/Kernel.php
+@@ -27,6 +27,8 @@ class Kernel extends ConsoleKernel
+         $schedule->command('forms:purge-expired-submissions')->hourly()->withoutOverlapping();
+         $schedule->command('forms:retry-pending-submission-file-deletions')->everyFifteenMinutes()->withoutOverlapping();
+         $schedule->command('forms:integration-events-cleanup')->daily();
++        // Moves: Send to Hiring's undelivered submissions (RetryHiringEvents).
++        $schedule->command('moves:retry-hiring')->everyFiveMinutes()->withoutOverlapping();
+         $schedule->command('agent-drafts:purge-expired')->hourly()->withoutOverlapping();
+         if (config('app.self_hosted')) {
+             $schedule->command('app:scheduler-status --mode=record')->everyMinute();
+diff --git a/api/app/Integrations/Handlers/MovesHiringIntegration.php b/api/app/Integrations/Handlers/MovesHiringIntegration.php
+index f55c153..bb2e51e 100644
+--- a/api/app/Integrations/Handlers/MovesHiringIntegration.php
++++ b/api/app/Integrations/Handlers/MovesHiringIntegration.php
+@@ -90,7 +90,20 @@ class MovesHiringIntegration extends AbstractIntegrationHandler
+         if (!$this->shouldRun()) {
+             return;
+         }
+-        Http::throw()->timeout(30)->withHeaders(['Host' => 'hq.internal', 'Accept' => 'application/json'])
++        // Hiring may be restarting (a deploy, ~20 s): try again a few times before giving up. The 5-minute sweep
++        // (moves:retry-hiring) sends what still failed. Under the queue's 60 s job limit, so the listener never reruns.
++        Http::throw()->timeout(20)->retry([3000, 6000, 12000], 0, fn ($e) => self::retryable($e))
++            ->withHeaders(['Host' => 'hq.internal', 'Accept' => 'application/json'])
+             ->post('http://203.0.113.1/hiring/applicant', $this->getWebhookData());
+     }
++
++    /** Hiring down or busy (5xx, 429, refused). Not a timeout: it may have added them, and a resend adds the note twice. */
++    public static function retryable(\Throwable $e): bool
++    {
++        if ($e instanceof \Illuminate\Http\Client\RequestException) {
++            $status = $e->response->status();
++            return $status >= 500 || $status === 429;
++        }
++        return $e instanceof \Illuminate\Http\Client\ConnectionException && !str_contains(strtolower($e->getMessage()), 'timed out');
++    }
+ }
+diff --git a/api/tests/Unit/Moves/MovesHiringIntegrationTest.php b/api/tests/Unit/Moves/MovesHiringIntegrationTest.php
+index c5a55de..b8aac96 100644
+--- a/api/tests/Unit/Moves/MovesHiringIntegrationTest.php
++++ b/api/tests/Unit/Moves/MovesHiringIntegrationTest.php
+@@ -23,3 +23,13 @@ it('splits a name into first and last', function () {
+     expect(H::splitName('Cher'))->toBe(['Cher', '-']);
+     expect(H::splitName(''))->toBe(['-', '-']);
+ });
++
++it('tries again when Hiring is down or busy, never after a timeout', function () {
++    $resp = fn (int $status) => new \Illuminate\Http\Client\RequestException(new \Illuminate\Http\Client\Response(new \GuzzleHttp\Psr7\Response($status)));
++    expect(H::retryable($resp(502)))->toBeTrue();
++    expect(H::retryable($resp(503)))->toBeTrue();
++    expect(H::retryable($resp(429)))->toBeTrue();
++    expect(H::retryable($resp(422)))->toBeFalse();
++    expect(H::retryable(new \Illuminate\Http\Client\ConnectionException('cURL error 7: Failed to connect')))->toBeTrue();
++    expect(H::retryable(new \Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out after 20001 milliseconds')))->toBeFalse();
++});

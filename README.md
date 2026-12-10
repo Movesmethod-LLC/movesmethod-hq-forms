@@ -69,6 +69,7 @@ written by the Worker (`src/telemetry.ts`):
 | 0006-speed | `config/database.php`: each php-fpm worker keeps its database connection (`DB_PERSISTENT`) instead of a new TLS one to Neon per request. Each query is one round trip (`PGSQL_ATTR_DISABLE_PREPARES`), not three: prepare, execute and deallocate were ~90 ms a query from Dublin to Frankfurt. `MovesServerTiming`: a `Server-Timing` header on every answer (boot, db with its query count, app), durations only. |
 | 0007-send-to-hiring | The "Send to Hiring" integration (`MovesHiringIntegration`, section "Moves HQ"): each submission becomes a candidate on the picked Hiring job (README "Hiring"). Tests: `api/tests/Unit/Moves/MovesHiringIntegrationTest.php`. |
 | 0008-hiring-forms | `HiringFormsController` (`POST /api/moves/hiring-forms`, signed like hq-session): a Hiring job's forms (list, link, unlink) for Moves HQ Hiring (README "Forms in any app"). Tests: `api/tests/Feature/Moves/HiringFormsTest.php`. |
+| 0009-hiring-retries | Send to Hiring tries again when Hiring is down or busy (5xx, 429, refused; 3, 6 then 12 s, never after a timeout), and `moves:retry-hiring` sends what still failed every 5 minutes for a day, at most 6 tries a submission (Brahim 2026-12-10: a submission during a Hiring deploy was lost). Tests: `api/tests/Unit/Moves/MovesHiringIntegrationTest.php`. |
 
 To change OpnForm: clone it at the pinned commit (see `Dockerfile`), `git apply patches/*.patch`, commit your change,
 `git format-patch -1 --binary` it into `patches/` with the next number, and add it here.
