@@ -184,6 +184,13 @@ const inline = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c").replac
     marks itself data-track-off, also after the app moves between pages without a load. Same test as isPublicPage. */
 const TRACK_OFF = `(function(){function f(){var p=location.pathname;document.documentElement.toggleAttribute("data-track-off",/^\\/forms\\/[^/]+\\/?$/.test(p)&&!/^\\/forms\\/create\\b/.test(p))}var h=history;["pushState","replaceState"].forEach(function(m){var o=h[m];h[m]=function(){var r=o.apply(this,arguments);try{f()}catch(e){}return r}});addEventListener("popstate",f);f()})()`;
 
+/** HQ's address follows the app (HQ's readable /tools/<key>/<path> links): the page posts { type: "hq:path", path } to HQ on load
+    and after every in-app move. HQ checks the origin and path itself and drops sign-in paths. */
+const pathReporter = (hq: string) => `(function(){try{if(window.parent===window)return;var O=${hq},last="";` +
+  `function send(){var u=new URL(location.href);["theme","hqview","embed"].forEach(function(k){u.searchParams.delete(k)});var p=u.pathname+u.search;if(p===last)return;last=p;O.forEach(function(o){window.parent.postMessage({type:"hq:path",path:p},o)})}` +
+  `["pushState","replaceState"].forEach(function(m){var f=history[m];history[m]=function(){var r=f.apply(this,arguments);setTimeout(send,0);return r}});` +
+  `addEventListener("popstate",send);send()}catch(e){}})();`;
+
 /** Team pages tell HQ they loaded (HQ's Tool.readyMessage). Who may frame what is OpnForm's own (server/plugins/embeddable.js):
     team pages only HQ (NUXT_ALLOWED_EMBED_DOMAINS), forms anywhere.
     Telemetry (README "Telemetry"): only team pages load t.js (page views, errors, vitals, clicks), naming the signed-in
@@ -195,7 +202,7 @@ export function framed(res: Response, env: HqEnv, team: boolean, who = "", theme
   return new HTMLRewriter()
     .on("head", { element: e => {
       e.prepend(themeHead(theme), { html: true });
-      e.append(`<script>try{if(window.parent!==window)${hq}.forEach(function(o){window.parent.postMessage({type:"forms:ready"},o)})}catch(e){}</script>`, { html: true });
+      e.append(`<script>try{if(window.parent!==window)${hq}.forEach(function(o){window.parent.postMessage({type:"forms:ready"},o)})}catch(e){}${pathReporter(hq)}</script>`, { html: true });
       e.append(`<script>window.mmTelemetryUser=${inline({ who: who.toLowerCase(), team: "" })};try{${TRACK_OFF}}catch(e){}</script>`, { html: true });
       e.append(`<script src="https://t.movesmethodtest.com/t.js" data-app="forms" async></script>`, { html: true });
     } })
