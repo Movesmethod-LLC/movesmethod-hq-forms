@@ -101,6 +101,27 @@ npx wrangler deploy --secrets-file ~/.config/movesmethod/forms/secrets.json
 - Team pages get HQ's font (Lato), its green for OpnForm's blue and HQ's dark mode (`src/theme.ts`): HQ frames the app with
   `?theme=light|dark`, kept in the `hq_theme` cookie. Forms respondents fill in are never changed.
 
+## HQ's MCP (`src/mcp.ts`, `HqMcpRpc`)
+
+Everything a person can see or do in Forms is reachable from Moves HQ's MCP (HQ's docs/app-mcp.md; Brahim 2026-12-11): Viktor,
+Marco and people's own Claude call HQ's `app_functions`, `app_query` and `app_mutate`, and HQ calls this Worker's `HqMcpRpc`
+entrypoint over its `APP_MCP_FORMS` service binding (nothing public can). OpnForm has no function registry, so `src/mcp.ts` is a
+curated set of named functions (`app_functions` lists them with their arguments), each a call to OpnForm's own API *as the person*:
+
+- **Access**: HQ's `checkForms` says whether they may use Forms (no: 403). Their OpnForm session is made the way a sign-in makes it
+  (`POST /api/moves/hq-session`, same user, same shared workspace, an existing role is never lowered), kept 10 minutes. Every call
+  carries that user's JWT, so OpnForm's own policies decide: their workspace's forms only, read-only members can't change anything.
+- **Reads**: `me`, `workspace_members`, `forms`, `form`, `form_questions`, `submissions`, `submission`, `submissions_export` (CSV),
+  `export_status`, `form_stats`, `form_stats_details`, `form_summary`, `integrations`, `form_versions`, `pdf_templates`. File, voice
+  and video answers are OpnForm's own signed links (10 minutes). Never returned: a form's respondent password, the workspace's
+  settings, an integration's keys, tokens and webhook addresses.
+- **Changes** (a Read & write connection only, else 403 before anything is asked): `form_create`, `form_update`, `form_duplicate`,
+  `form_delete`, `form_regenerate_link`, `question_add`, `question_update`, `question_remove`, `question_move`, `submission_update`,
+  `submission_delete`, `submissions_delete`. Not covered: integrations' changes, workspace members and settings, PDF template edits,
+  restoring versions, file uploads (they stay in the app).
+- Telemetry: one `mcp` point per call (`hqMcp:<function>`, who = the person, source = who asked), never arguments or answers.
+- Tests: `tests/mcp.test.ts` (a fake OpnForm: no access, read-only, the person's own token, hidden fields, each change).
+
 ## Hiring (`src/hiring.ts`, patch 0007)
 
 A form's Integrations › **Send to Hiring** (section "Moves HQ") picks one of your open Hiring jobs and, optionally, which
