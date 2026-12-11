@@ -9,7 +9,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-  "containers": [{ "class_name": "OpnForm", "image": "./Dockerfile", "instance_type": "standard-2", "max_instances": 1, "constraints": { "regions": ["WEUR"] } }],
+  // 3 GiB, not standard-2's 6: it peaks under 1 GiB and is awake 24/7, billed by memory (Brahim 2026-12-11).
+  "containers": [{ "class_name": "OpnForm", "image": "./Dockerfile", "instance_type": { "vcpu": 1, "memory_mib": 3072, "disk_mb": 4000 }, "max_instances": 1, "constraints": { "regions": ["WEUR"] } }],
   "durable_objects": { "bindings": [{ "name": "FORMS", "class_name": "OpnForm" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["OpnForm"] }],
   // Cloudflare Email Service; login.movesmethodtest.com is HQ's onboarded sending domain.
