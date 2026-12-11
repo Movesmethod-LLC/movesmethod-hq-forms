@@ -7,11 +7,12 @@
 import { Container, switchPort } from "@cloudflare/containers";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import PostalMime from "postal-mime";
-import { framed, gate, type HqEnv } from "./hq";
+import { framed, gate, hqSigned, type HqEnv } from "./hq";
 import { CSS_PATH, HQ_CSS, themeCookie, themeOf } from "./theme";
 import { fromContainer, type HiringRpc, jobsRoute } from "./hiring";
 import { steady } from "./steady";
 import { askApp } from "./hiringForms";
+import { callFn, functionsFor, type McpDeps } from "./mcp";
 import { EMBED_PATH, embedScript } from "./embed";
 import { HQ_ORIGINS, movedHost, servedOrigin } from "./domainMove";
 import { containerPoints, outcomeOf, point, routeOf, skipPoint, sourceOf, timed, type TelemetryEnv } from "./telemetry";
@@ -134,6 +135,37 @@ export class HiringFormsRpc extends WorkerEntrypoint<Env> {
     const rpc = timedRpc(this.env);
     if (!rpc || !email) return { allowed: false };
     return rpc.checkForms(email).then(r => ({ allowed: !!r?.allowed }), () => ({ allowed: false }));
+  }
+}
+
+/** HQ's MCP (src/mcp.ts, HQ's docs/app-mcp.md): every function of Forms as the person, over HQ's APP_MCP_FORMS binding
+    only. The person is HQ's (`checkForms`), their OpnForm session is made the way a sign-in makes it, and the calls go
+    to the container directly, so the browser's gate (src/hq.ts) never sees them; OpnForm's own roles apply. */
+export class HqMcpRpc extends WorkerEntrypoint<Env> {
+  private deps(): McpDeps {
+    const env = this.env, c = box(env);
+    return {
+      allowed: async email => !!(await timedRpc(env)?.checkForms(email))?.allowed,
+      token: async email => {
+        const b = { email, name: email.split("@")[0]!, admin: false, at: Date.now() }; // admin:false never lowers an existing role
+        const res = await c.fetch(switchPort(new Request("http://container/api/moves/hq-session", {
+          method: "POST", body: JSON.stringify(b),
+          headers: { "content-type": "application/json", accept: "application/json", "x-hq-signature": await hqSigned(env.HQ_SESSION_SECRET, b) },
+        }), 8080));
+        const out = res.ok ? await res.json<{ token?: string }>().catch(() => null) : (await res.body?.cancel(), null);
+        return out?.token ?? null;
+      },
+      app: req => steady(req.method, () => c.fetch(switchPort(req, 8080))),
+    };
+  }
+  async functions(email: string) {
+    return timed(this.env, { kind: "mcp", name: "hqMcp:functions", who: email }, () => functionsFor(this.deps(), email));
+  }
+  async call(email: string, fn: string, args: unknown, opts: { write: boolean; via: string }) {
+    const t0 = Date.now(), r = await callFn(this.deps(), email, fn, args, { write: !!opts?.write, via: String(opts?.via ?? "agent").slice(0, 40) });
+    point(this.env, { kind: "mcp", name: `hqMcp:${String(fn).slice(0, 60)}`, who: email, source: String(opts?.via ?? "agent").slice(0, 40),
+      outcome: "error" in r ? outcomeOf(r.status) : "ok", status: "error" in r ? r.status : 200, message: "error" in r ? r.error : "", ms: Date.now() - t0 });
+    return r;
   }
 }
 
