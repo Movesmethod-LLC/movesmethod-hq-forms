@@ -116,7 +116,7 @@ const timedRpc = (env: Env): HqEnv["HQ_RPC"] => {
   const rpc = env.HQ_RPC;
   return rpc && {
     redeemForms: (ticket, origin) => timed(env, { kind: "api", name: "hq:redeemForms" }, () => rpc.redeemForms(ticket, origin)),
-    checkForms: email => timed(env, { kind: "api", name: "hq:checkForms", who: email }, () => rpc.checkForms(email)),
+    checkForms: (email, sid) => timed(env, { kind: "api", name: "hq:checkForms", who: email }, () => (sid ? rpc.checkForms(email, sid) : rpc.checkForms(email))),
   };
 };
 
@@ -208,7 +208,7 @@ async function handle(req: Request, env: Env, seen: { who: string }): Promise<Re
   if (url.pathname === "/_moves/hiring/jobs" && g.team) return jobsRoute(g.who ?? "", env.HIRING);
   const { theme, fromUrl } = themeOf(url, req.headers.get("cookie"));
   let res = framed(await steady(req.method, () => container.fetch(switchPort(req, 8080))), env, g.team, g.who, theme);
-  const cookies = [g.setCookie, fromUrl && g.team && themeCookie(theme)].filter((c): c is string => !!c);
+  const cookies = [g.setCookie, g.passFor && (await g.passFor(res)), fromUrl && g.team && themeCookie(theme)].filter((c): c is string => !!c);
   if (cookies.length) {
     res = new Response(res.body, res);
     for (const c of cookies) res.headers.append("set-cookie", c);

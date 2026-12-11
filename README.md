@@ -24,11 +24,15 @@ This repo is public: OpnForm is AGPL-3.0, so our changes are published here. No 
 - **Email**: Laravel's mailer → the SMTP relay → `mail.internal`, which the Worker sends through Cloudflare Email Service
   from forms@login.movesmethodtest.com.
 - **Sign-in** (`src/hq.ts`): Moves HQ is the one sign-in. A team page with no HQ pass goes to HQ's
-  `/api/auth/sso?app=forms`, which comes back with a one-time ticket; the Worker redeems it over the `HQ_RPC` binding
-  (HQ's `FormsRpc`), asks OpnForm from inside for a session (`POST /api/moves/hq-session`, HMAC with
-  `HQ_SESSION_SECRET`, patches/0002) and sets OpnForm's own `opnform_token` cookie plus a signed HQ pass, re-checked
-  with HQ every minute. OpnForm's sign-up, password resets and other sign-ins are off; only the agent's test account
-  (`PASSWORD_SIGNIN`) keeps password sign-in. Forms (`/forms/<slug>`), submitting them and their uploads stay public.
+  `/api/auth/sso?app=forms&bind=<hash>`, which comes back with a one-time ticket; the Worker redeems it over the `HQ_RPC`
+  binding (HQ's `FormsRpc`) and goes on only when this browser holds the nonce whose hash it sent as `bind`
+  (`__Host-forms_sso`, 10 minutes, `src/ssoBind.ts`: a ticket made for someone else and sent to this browser is refused).
+  It asks OpnForm from inside for a session (`POST /api/moves/hq-session`, HMAC with `HQ_SESSION_SECRET`, patches/0002)
+  and sets OpnForm's own `opnform_token` cookie plus a signed HQ pass naming the token's user and the HQ session,
+  re-checked with HQ every minute (`checkForms` with that session): removed from Forms, or signed out of HQ, signs that
+  browser out. Team API calls need a pass for the same user as their `Bearer` token. OpnForm's sign-up, password resets
+  and other sign-ins are off; only the agent's test account (`PASSWORD_SIGNIN`) keeps password sign-in, its pass set only
+  after OpnForm accepted the password, for that token, for 12 hours. Forms (`/forms/<slug>`), submitting them and their uploads stay public.
 
 ## Telemetry
 
