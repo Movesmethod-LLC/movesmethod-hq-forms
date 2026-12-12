@@ -81,6 +81,25 @@ describe("reads, as the person", () => {
     expect(seen.every(s => s.auth === "Bearer jwt-sally@movesmethod.com")).toBe(true);
     expect(seen[1]!.path).toBe("/open/workspaces/1/forms?per_page=25&page=1");
   });
+  test("forms pages the matches across OpnForm pages and keeps the full match count", async () => {
+    const rows = Array.from({ length: 99 }, (_, i) => ({ id: i + 1, title: "Other" }));
+    rows[0]!.title = "Survey";
+    rows[49]!.title = "Survey signup";
+    const bySlug = { id: 100, slug: "new-survey" }, byTag = { id: 101, tags: ["SURVEY"] };
+    const last = { id: 103, title: "Survey results" };
+    const { deps } = fake({
+      "GET /open/workspaces": () => [W],
+      "GET /open/workspaces/1/forms": (_, url) => ({
+        data: url.searchParams.get("page") === "1" ? [...rows, bySlug] : [byTag, { id: 102, title: "Other" }, last],
+      }),
+    });
+    const search = (page?: number) => callFn(deps, SALLY, "forms", { search: "survey", per_page: 2, page }, read);
+    expect(await search(2)).toEqual({ value: { workspace: W.name, forms: [bySlug, byTag], total: 5, page: 2 } });
+    expect(await search()).toEqual({ value: { workspace: W.name, forms: [rows[0], rows[49]], total: 5, page: 1 } });
+    expect(await search(3)).toEqual({ value: { workspace: W.name, forms: [last], total: 5, page: 3 } });
+    expect(await search(4)).toEqual({ value: { workspace: W.name, forms: [], total: 5, page: 4 } });
+    expect(await search(0)).toMatchObject({ status: 400 });
+  });
   test("a form never carries the respondents' password or the workspace's settings", async () => {
     const { deps } = fake({ "GET /open/forms/7": () => FORM });
     const r = (await callFn(deps, SALLY, "form", { form: 7 }, read)) as { value: Record<string, unknown> };
