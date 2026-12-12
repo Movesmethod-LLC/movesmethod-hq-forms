@@ -224,17 +224,24 @@ const defs: Def[] = [
     run: async (c, a) => {
       const w = await workspaceOf(c, a.workspace);
       const per = optInt(a.per_page, "per_page", 100) ?? 25, search = lc(a.search);
+      const page = optInt(a.page, "page", 10_000) ?? 1;
       if (!search) {
-        const r = obj(await get(c, `/open/workspaces/${w.id}/forms`, { per_page: per, page: optInt(a.page, "page", 10_000) ?? 1 }));
+        const r = obj(await get(c, `/open/workspaces/${w.id}/forms`, { per_page: per, page }));
         return { workspace: w.name, forms: r.data ?? [], total: obj(r.meta).total ?? undefined, page: obj(r.meta).current_page ?? 1 };
       }
-      const hits: unknown[] = [];
-      for (let page = 1; page <= 20; page++) {
-        const rows = (obj(await get(c, `/open/workspaces/${w.id}/forms`, { per_page: 100, page })).data ?? []) as Args[];
-        hits.push(...rows.filter(f => `${f.title} ${f.slug} ${(Array.isArray(f.tags) ? f.tags : []).join(" ")}`.toLowerCase().includes(search)));
+      // Count every match across source pages, but keep only the requested page.
+      const offset = (page - 1) * per, hits: Args[] = [];
+      let total = 0;
+      for (let sourcePage = 1; sourcePage <= 20; sourcePage++) {
+        const rows = (obj(await get(c, `/open/workspaces/${w.id}/forms`, { per_page: 100, page: sourcePage })).data ?? []) as Args[];
+        for (const f of rows) {
+          if (!`${f.title} ${f.slug} ${(Array.isArray(f.tags) ? f.tags : []).join(" ")}`.toLowerCase().includes(search)) continue;
+          if (total >= offset && hits.length < per) hits.push(f);
+          total++;
+        }
         if (rows.length < 100) break;
       }
-      return { workspace: w.name, forms: hits.slice(0, per), total: hits.length };
+      return { workspace: w.name, forms: hits, total, page };
     } },
   { name: "form", kind: "query", doc: "One form's whole definition as its editor holds it (title, visibility, look, submit and closing settings, questions, logic), with counts and share link. The respondents' password is never returned (has_password says if one is set).", args: `{ ${FORM} }`,
     run: async (c, a) => shapeForm(await get(c, `/open/forms/${await formId(c, need(a, "form"))}`)) },
